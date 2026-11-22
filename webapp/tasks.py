@@ -495,7 +495,7 @@ class TaskManager:
                 "\t".join([
                     str(int(time.time())),
                     str(task.get("name") or ""),
-                    f"{task.get('format_in') or ''}->{task.get('format_out') or ''}",
+                    f"{task.get('format_in') or ''}→{task.get('format_out') or ''}",
                     str(STATUS_LABEL.get(status, status)),
                     str(task.get("output_path") or ""),
                 ]),

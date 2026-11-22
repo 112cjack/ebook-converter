@@ -1219,6 +1219,48 @@ class TestReflowTasks:
         snap = mgr.snapshot()[1]
         assert snap[0]["status"] == "done"
 
+    def test_run_task_reroute_before_overwrite(self, tmp_path, monkeypatch):
+        # 回归：扫描版 pdf→pdf 且 overwrite 且输出目录==源目录时，
+        # 必须先改道 reflow（输出 _k2opt.pdf）再做 overwrite 删除，源文件不得被删。
+        mgr = self._make_manager(tmp_path, k2="k2")
+        src = tmp_path / "scan.pdf"
+        src.write_bytes(b"pdf")
+        task = {
+            "id": "reroute-regression",
+            "upload_id": None,
+            "name": src.name,
+            "src_path": str(src),
+            "kind": "convert",
+            "format_in": "pdf",
+            "format_out": "pdf",
+            "status": "queued",
+            "progress": 0,
+            "message": "",
+            "error": None,
+            "error_detail": None,
+            # 初始 output_path 与源文件同路径（触发 overwrite 删除风险）
+            "output_path": str(tmp_path / (src.stem + ".pdf")),
+            "output_dir": str(tmp_path),
+            "overwrite": True,
+            "preset": "default",
+            "created_at": 0.0,
+            "finished_at": None,
+            "warning": None,
+        }
+        mgr.tasks[task["id"]] = task
+        mgr.task_order.append(task["id"])
+        monkeypatch.setattr(tasks_mod.ec, "pdf_has_text_layer", lambda p: False)
+        monkeypatch.setattr(
+            tasks_mod.ec, "reflow_pdf",
+            lambda engine, s, d, on_progress=None, cancel_check=None: (ec.STATUS_OK, "ok"),
+        )
+        mgr._run_task(task["id"])
+        snap = mgr.snapshot()[1]
+        assert src.exists(), "源文件在 overwrite+reroute 场景下被误删"
+        assert snap[0]["kind"] == "reflow"
+        assert snap[0]["output_path"].endswith("scan_k2opt.pdf")
+        assert snap[0]["status"] == "done"
+
 
 class TestConvertLog:
     def test_append_log_creates_file(self, tmp_path):
