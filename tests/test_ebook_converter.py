@@ -627,3 +627,63 @@ class TestK2pdfoptResolve:
         monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(ec.shutil, "which", lambda name: None)
         assert ec.resolve_k2pdfopt() is None
+
+
+class TestReflowPdf:
+    def _fake_engine(self, tmp_path):
+        engine = tmp_path / "fake-k2pdfopt.exe"
+        engine.write_bytes(b"stub")
+        return engine
+
+    def test_reflow_success(self, tmp_path, monkeypatch):
+        engine = self._fake_engine(tmp_path)
+        src = tmp_path / "book.pdf"
+        src.write_bytes(b"scan" * 300)
+        dst = tmp_path / "book_k2opt.pdf"
+
+        def fake_popen(cmd, **kwargs):
+            out = dst.with_suffix(".partial")
+            out.write_bytes(b"reflowed" * 100)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        monkeypatch.setattr(ec.subprocess, "Popen", fake_popen)
+        status, msg = ec.reflow_pdf(engine, src, dst)
+        assert status == ec.STATUS_OK
+        assert dst.exists()
+        assert not dst.with_suffix(".partial").exists()
+
+    def test_reflow_nonzero_exit_fails(self, tmp_path, monkeypatch):
+        engine = self._fake_engine(tmp_path)
+        src = tmp_path / "book.pdf"
+        src.write_bytes(b"scan" * 300)
+        dst = tmp_path / "book_k2opt.pdf"
+
+        def fake_popen(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 1)
+
+        monkeypatch.setattr(ec.subprocess, "Popen", fake_popen)
+        status, msg = ec.reflow_pdf(engine, src, dst)
+        assert status == ec.STATUS_FAILED
+        assert not dst.exists()
+
+    def test_reflow_oversize_guard(self, tmp_path, monkeypatch):
+        engine = self._fake_engine(tmp_path)
+        src = tmp_path / "book.pdf"
+        src.write_bytes(b"s" * 1000)
+        dst = tmp_path / "book_k2opt.pdf"
+
+        def fake_popen(cmd, **kwargs):
+            out = dst.with_suffix(".partial")
+            out.write_bytes(b"x" * 3000)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        monkeypatch.setattr(ec.subprocess, "Popen", fake_popen)
+        monkeypatch.setattr(ec, "REFLOW_MAX_OVERSIZE_FACTOR", 2)
+        monkeypatch.setattr(ec, "REFLOW_OVERSIZE_FLOOR_BYTES", 2000)
+        status, msg = ec.reflow_pdf(engine, src, dst)
+        assert status == ec.STATUS_FAILED
+        assert "体积异常" in msg
+        assert not dst.exists()
+
+    def test_scanned_pdf_warning_copy_updated(self):
+        assert "后续版本将内置" not in ec.SCANNED_PDF_WARNING
