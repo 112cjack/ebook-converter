@@ -43,6 +43,7 @@
       <button class="x-theme" type="button" data-theme="santi"><span class="x-swatch" style="background:#0A0E17" aria-hidden="true"></span>三体</button>
     </div>
     <span class="x-cal" id="x-cal" title=""><span class="x-dot" aria-hidden="true"></span><span id="x-caltext">正在检测 Calibre…</span></span>
+    <span class="x-cal" id="x-k2status">正在检测 k2pdfopt…</span>
     <button class="x-btn" id="x-histbtn" type="button"><svg class="ic"><use href="#i-history"/></svg>历史</button>
     <button class="x-btn" id="x-setbtn" type="button"><svg class="ic"><use href="#i-sliders"/></svg>设置</button>
   </div>
@@ -126,6 +127,7 @@
     <label class="x-field">Calibre 引擎路径（ebook-convert）
       <input class="x-input mono" id="x-calpath" placeholder="留空自动探测；未安装 Calibre 时可手动指定">
     </label>
+    <label class="x-field">k2pdfopt 路径（扫描版 PDF 重排） <input class="x-input mono" id="x-k2path" placeholder="留空自动探测；扫描版 PDF 重排需要它"></label>
     <label class="x-field">单次上传上限（MB）
       <input class="x-input" id="x-limit" type="number" min="1" max="4096" value="200">
     </label>

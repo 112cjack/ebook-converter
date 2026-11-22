@@ -55,7 +55,8 @@ window.Shudu = window.Shudu || {};
     var metaParts = w.rules.map(function (r) {
       var count = violations.filter(function (v) { return v.rule_id == r.id; }).length;
       return r.folder.replace(/[\\/]+$/, "") + " · 期望 " + S.fmtLabel(r.format) +
-        (count ? "（" + count + " 个不符）" : "（符合）");
+        (count ? "（" + count + " 个不符）" : "（符合）") +
+        (r.recursive ? " · 含子目录" : "");
     });
     if (w.unreachable && w.unreachable.length) {
       metaParts.push("暂时不可达：" + w.unreachable.join("、"));
@@ -115,11 +116,11 @@ window.Shudu = window.Shudu || {};
     box.textContent = "";
     (rules || []).forEach(function (rule) {
       box.appendChild(watchRuleRow(rule.folder || "", rule.format || "epub",
-                                   !!rule.auto_convert));
+                                   !!rule.auto_convert, !!rule.recursive));
     });
   }
 
-  function watchRuleRow(folder, fmt, autoConvert) {
+  function watchRuleRow(folder, fmt, autoConvert, recursive) {
     var row = S.el("div", "x-ruleitem");
     var input = S.el("input", "x-input mono");
     input.type = "text";
@@ -148,6 +149,14 @@ window.Shudu = window.Shudu || {};
     cb.setAttribute("data-role", "auto");
     check.appendChild(cb);
     check.appendChild(document.createTextNode("自动转换"));
+    var recLabel = document.createElement("label");
+    recLabel.className = "x-check";
+    var recBox = document.createElement("input");
+    recBox.type = "checkbox";
+    recBox.dataset.role = "recursive";
+    recBox.checked = !!recursive;
+    recLabel.appendChild(recBox);
+    recLabel.appendChild(document.createTextNode("含子目录"));
     var del = S.el("button", "x-icobtn");
     del.type = "button";
     del.setAttribute("aria-label", "删除此规则");
@@ -157,6 +166,7 @@ window.Shudu = window.Shudu || {};
     row.appendChild(browse);
     row.appendChild(fmtSel);
     row.appendChild(check);
+    row.appendChild(recLabel);
     row.appendChild(del);
     // 行内输入框聚焦时记录为浏览目标
     input.addEventListener("focus", function () {
@@ -171,7 +181,8 @@ window.Shudu = window.Shudu || {};
       var folder = row.querySelector('[data-role="folder"]').value.trim();
       var format = row.querySelector('[data-role="format"]').value;
       var auto = row.querySelector('[data-role="auto"]').checked;
-      if (folder) rules.push({ folder: folder, format: format, auto_convert: auto });
+      var recursive = row.querySelector('[data-role="recursive"]').checked;
+      if (folder) rules.push({ folder: folder, format: format, auto_convert: auto, recursive: recursive });
     });
     return rules;
   }
