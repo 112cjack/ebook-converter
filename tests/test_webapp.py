@@ -16,6 +16,7 @@ import pytest
 import ebook_converter as ec
 from webapp import create_app
 from webapp import settings as settings_mod
+from webapp import tasks as tasks_mod
 
 
 @pytest.fixture()
@@ -1172,6 +1173,51 @@ class TestAutoConvert:
         state = app_env.extensions["watcher"].scan_once()
         assert state["auto_converted"] == []
         assert client.get("/api/tasks").get_json()["tasks"] == []
+
+
+class TestReflowTasks:
+    def _make_manager(self, tmp_path, k2=None):
+        mgr = tasks_mod.TaskManager(tmp_path / "uploads", engine_resolver=lambda: "engine")
+        mgr.k2_resolver = (lambda: k2) if k2 else (lambda: None)
+        return mgr
+
+    def test_create_reflow_tasks_builds_k2opt_name(self, tmp_path):
+        mgr = self._make_manager(tmp_path, k2="k2")
+        src = tmp_path / "scan.pdf"
+        src.write_bytes(b"pdf")
+        created = mgr.create_reflow_tasks([src], tmp_path / "out")
+        assert len(created) == 1
+        task = created[0]
+        assert task["kind"] == "reflow"
+        assert Path(task["output_path"]).name == "scan_k2opt.pdf"
+        assert task["upload_id"] is None
+        assert task["src_path"] == str(src.resolve())
+
+    def test_create_reflow_tasks_rejects_outside_roots(self, tmp_path):
+        mgr = self._make_manager(tmp_path, k2="k2")
+        src = tmp_path / "scan.pdf"
+        src.write_bytes(b"pdf")
+        created = mgr.create_reflow_tasks([src], tmp_path / "out", allowed_roots=[tmp_path / "elsewhere"])
+        assert created[0]["status"] == "failed"
+        assert "不在监听目录内" in created[0]["error"]
+
+    def test_create_reflow_tasks_requires_engine(self, tmp_path):
+        from webapp.tasks import K2NotInstalledError
+        mgr = self._make_manager(tmp_path, k2=None)
+        src = tmp_path / "scan.pdf"
+        src.write_bytes(b"pdf")
+        with pytest.raises(K2NotInstalledError):
+            mgr.create_reflow_tasks([src], tmp_path / "out")
+
+    def test_run_reflow_task_uses_reflow_pdf(self, tmp_path, monkeypatch):
+        mgr = self._make_manager(tmp_path, k2="k2")
+        src = tmp_path / "scan.pdf"
+        src.write_bytes(b"pdf")
+        created = mgr.create_reflow_tasks([src], tmp_path / "out")
+        monkeypatch.setattr(tasks_mod.ec, "reflow_pdf", lambda engine, s, d, on_progress=None, cancel_check=None: (ec.STATUS_OK, "ok"))
+        mgr._run_task(created[0]["id"])
+        snap = mgr.snapshot()[1]
+        assert snap[0]["status"] == "done"
 
 
 # ── 转换预设（服务层）──
