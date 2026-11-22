@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 
 import ebook_converter as ec
+from . import convertlog
 
 log = logging.getLogger("ebook-converter")
 
@@ -83,8 +84,9 @@ def path_under_roots(path, roots):
 class TaskManager:
     """上传记录、转换任务与串行 worker 的唯一持有者。"""
 
-    def __init__(self, upload_dir, engine_resolver=None, k2_resolver=None):
+    def __init__(self, upload_dir, engine_resolver=None, k2_resolver=None, base_dir=None):
         self.upload_dir = Path(upload_dir)
+        self._base_dir = Path(base_dir) if base_dir else self.upload_dir.parent
         self.uploads = {}       # upload_id -> 上传记录
         self.tasks = {}         # task_id -> 任务记录
         self.upload_order = []  # 保持列表展示顺序
@@ -370,25 +372,32 @@ class TaskManager:
         task["status"] = CONVERTING
         task["started_at"] = time.time()
 
+        # 扫描版 PDF → PDF：先改道重排，再做重名判定与覆盖清理，
+        # 保证改道前的输出名（可能与源文件同路径）永不被删除。
+        rerouted = False
+        if (task["format_in"] == "pdf" and task["format_out"] == "pdf"
+                and ec.pdf_has_text_layer(task["src_path"]) is False):
+            task["kind"] = "reflow"
+            task["output_path"] = str(Path(task["output_dir"]) /
+                                      f"{safe_filename(Path(task['src_path']).stem)[0]}_k2opt.pdf")
+            task["warning"] = ec.SCANNED_PDF_WARNING
+            rerouted = True
+
         dst = Path(task["output_path"])
         prior = self._seen_dst.get(dst)
         if prior is not None and prior != task["name"]:
             self._finish(task_id, SKIPPED, message=f"输出与 {prior} 重名")
             return
         self._seen_dst[dst] = task["name"]
-        if task.get("overwrite") and dst.exists():
+        if task.get("overwrite") and dst.exists() and not rerouted:
             dst.unlink(missing_ok=True)  # 覆盖重转：清掉旧输出再转
+        if rerouted:
+            self._run_reflow_task(task_id, task)
+            return
 
-        warning = ""
-        if task["format_in"] == "pdf":
+        warning = task.get("warning") or ""
+        if task["format_in"] == "pdf" and not rerouted:
             if ec.pdf_has_text_layer(task["src_path"]) is False:
-                if task["format_out"] == "pdf":
-                    task["kind"] = "reflow"
-                    task["output_path"] = str(Path(task["output_dir"]) /
-                                               f"{safe_filename(Path(task['src_path']).stem)[0]}_k2opt.pdf")
-                    task["warning"] = ec.SCANNED_PDF_WARNING
-                    self._run_reflow_task(task_id, task)
-                    return
                 warning = ec.SCANNED_PDF_WARNING
 
         engine = self.resolve_engine()
@@ -480,6 +489,19 @@ class TaskManager:
         task["finished_at"] = time.time()
         log.info("任务结束 [%s] %s：%s", STATUS_LABEL[status], task["name"],
                  message or error or "")
+        try:
+            convertlog.append_log(
+                Path(self._base_dir),
+                "\t".join([
+                    str(int(time.time())),
+                    str(task.get("name") or ""),
+                    f"{task.get('format_in') or ''}->{task.get('format_out') or ''}",
+                    str(STATUS_LABEL.get(status, status)),
+                    str(task.get("output_path") or ""),
+                ]),
+            )
+        except Exception:
+            pass
 
     # ── 查询与同步 ──
 

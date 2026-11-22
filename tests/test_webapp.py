@@ -1220,6 +1220,35 @@ class TestReflowTasks:
         assert snap[0]["status"] == "done"
 
 
+class TestConvertLog:
+    def test_append_log_creates_file(self, tmp_path):
+        from webapp import convertlog
+        convertlog.append_log(tmp_path, "line1")
+        log = tmp_path / "logs" / "conversion.log"
+        assert log.exists()
+        assert log.read_text(encoding="utf-8").startswith("line1")
+
+    def test_append_log_rotates_on_oversize(self, tmp_path):
+        from webapp import convertlog
+        big = "x" * (convertlog.LOG_MAX_BYTES + 10)
+        convertlog.append_log(tmp_path, big)
+        convertlog.append_log(tmp_path, "after")
+        rotated = tmp_path / "logs" / "conversion.log.1"
+        assert rotated.exists()
+        current = tmp_path / "logs" / "conversion.log"
+        assert current.read_text(encoding="utf-8") == "after\n"
+
+    def test_task_finish_writes_log(self, tmp_path):
+        mgr = tasks_mod.TaskManager(tmp_path / "uploads", engine_resolver=lambda: "e", base_dir=tmp_path)
+        rec = mgr.store_upload("a.pdf", data=b"x" * 2048)
+        created = mgr.create_tasks([rec["id"]], "epub", tmp_path / "out")
+        tid = created[0]["id"]
+        mgr._run_task(tid)
+        log = tmp_path / "logs" / "conversion.log"
+        assert log.exists()
+        assert "a.pdf" in log.read_text(encoding="utf-8")
+
+
 # ── 转换预设（服务层）──
 
 
