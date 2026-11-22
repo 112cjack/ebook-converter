@@ -614,10 +614,20 @@ class TestK2pdfoptResolve:
         monkeypatch.setattr(ec.shutil, "which", lambda name: None)
         assert ec.find_k2pdfopt(tmp_path) is None
 
-    def test_resolve_k2pdfopt_manual_wins(self, tmp_path):
+    def test_resolve_k2pdfopt_manual_wins(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(ec.shutil, "which", lambda name: None)
         manual = tmp_path / "my-k2pdfopt.exe"
         manual.write_bytes(b"x")
         assert ec.resolve_k2pdfopt(base_dir=tmp_path, manual_path=str(manual)) == manual
+
+    def test_resolve_k2pdfopt_portable_wins_over_manual(self, tmp_path):
+        portable = tmp_path / "engines" / "k2pdfopt"
+        portable.mkdir(parents=True)
+        exe = portable / "k2pdfopt.exe"
+        exe.write_bytes(b"x")
+        manual = tmp_path / "my-k2pdfopt.exe"
+        manual.write_bytes(b"x")
+        assert ec.resolve_k2pdfopt(base_dir=tmp_path, manual_path=str(manual)) == exe
 
     def test_resolve_k2pdfopt_manual_not_file_falls_back(self, tmp_path):
         ghost = tmp_path / "ghost.exe"

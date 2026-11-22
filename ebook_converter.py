@@ -101,13 +101,16 @@ def find_k2pdfopt(base: Path) -> Path | None:
 
 
 def resolve_k2pdfopt(base_dir=None, manual_path=None) -> Path | None:
-    """k2pdfopt 探测顺序：便携目录 → 手动路径 → base_dir 下探测。返回 None 表示未安装。"""
+    """k2pdfopt 探测顺序：便携目录 → 手动路径 → PATH。返回 None 表示未安装。"""
+    base = Path(base_dir) if base_dir else Path.cwd()
+    portable = find_k2pdfopt(base)
+    if portable is not None:
+        return portable
     if manual_path:
         manual = Path(manual_path)
         if manual.is_file():
             return manual
-    base = Path(base_dir) if base_dir else Path.cwd()
-    return find_k2pdfopt(base)
+    return None
 
 
 def resolve_engine(base_dir=None, manual_path=None):
