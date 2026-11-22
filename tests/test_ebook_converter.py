@@ -645,6 +645,30 @@ class TestReflowPdf:
         engine.write_bytes(b"stub")
         return engine
 
+    def _fake_proc(self, cmd, tmp, returncode=0):
+        """带 communicate/wait/kill 的假进程，供无回调路径使用。"""
+
+        class FakeProc:
+            def __init__(self):
+                self.args = cmd
+                self.returncode = None
+                self.stdout = io.StringIO("")
+                self.stderr = io.StringIO("")
+
+            def communicate(self, timeout=None):
+                self.returncode = returncode
+                return ("", "")
+
+            def wait(self, timeout=None):
+                if self.returncode is None:
+                    self.communicate()
+                return self.returncode
+
+            def kill(self):
+                self.returncode = 1
+
+        return FakeProc()
+
     def test_reflow_success(self, tmp_path, monkeypatch):
         engine = self._fake_engine(tmp_path)
         src = tmp_path / "book.pdf"
@@ -654,7 +678,7 @@ class TestReflowPdf:
         def fake_popen(cmd, **kwargs):
             out = dst.with_suffix(".partial")
             out.write_bytes(b"reflowed" * 100)
-            return subprocess.CompletedProcess(cmd, 0)
+            return self._fake_proc(cmd, tmp_path)
 
         monkeypatch.setattr(ec.subprocess, "Popen", fake_popen)
         status, msg = ec.reflow_pdf(engine, src, dst)
@@ -669,7 +693,7 @@ class TestReflowPdf:
         dst = tmp_path / "book_k2opt.pdf"
 
         def fake_popen(cmd, **kwargs):
-            return subprocess.CompletedProcess(cmd, 1)
+            return self._fake_proc(cmd, tmp_path, returncode=1)
 
         monkeypatch.setattr(ec.subprocess, "Popen", fake_popen)
         status, msg = ec.reflow_pdf(engine, src, dst)
@@ -685,7 +709,7 @@ class TestReflowPdf:
         def fake_popen(cmd, **kwargs):
             out = dst.with_suffix(".partial")
             out.write_bytes(b"x" * 3000)
-            return subprocess.CompletedProcess(cmd, 0)
+            return self._fake_proc(cmd, tmp_path)
 
         monkeypatch.setattr(ec.subprocess, "Popen", fake_popen)
         monkeypatch.setattr(ec, "REFLOW_MAX_OVERSIZE_FACTOR", 2)
@@ -694,6 +718,41 @@ class TestReflowPdf:
         assert status == ec.STATUS_FAILED
         assert "体积异常" in msg
         assert not dst.exists()
+
+    def test_reflow_cancel_without_progress_uses_drain_branch(self, tmp_path, monkeypatch):
+        """cancel_check 有而 on_progress 无时：走排空+轮询分支，可取消并清理 .partial。"""
+        engine = self._fake_engine(tmp_path)
+        src = tmp_path / "book.pdf"
+        src.write_bytes(b"scan" * 300)
+        dst = tmp_path / "book_k2opt.pdf"
+
+        class FakeProc:
+            def __init__(self, cmd):
+                self.args = cmd
+                self.returncode = None
+                self.stdout = io.StringIO("50%\n")
+                self.stderr = io.StringIO("")
+
+            def wait(self, timeout=None):
+                raise subprocess.TimeoutExpired(cmd=self.args, timeout=timeout)
+
+            def kill(self):
+                self.returncode = 1
+
+            def communicate(self, timeout=None):
+                return ("", "")
+
+        monkeypatch.setattr(
+            ec.subprocess, "Popen", lambda cmd, **kwargs: FakeProc(cmd)
+        )
+
+        status, msg = ec.reflow_pdf(
+            engine, src, dst, on_progress=None, cancel_check=lambda: True
+        )
+        assert status == ec.STATUS_FAILED
+        assert msg == "已取消"
+        assert not dst.exists()
+        assert not dst.with_suffix(".partial").exists()
 
     def test_scanned_pdf_warning_copy_updated(self):
         assert "后续版本将内置" not in ec.SCANNED_PDF_WARNING

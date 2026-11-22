@@ -326,23 +326,20 @@ def reflow_pdf(engine, src, dst, on_progress=None, cancel_check=None, device=K2P
         return STATUS_FAILED, f"无法启动 k2pdfopt: {exc}"
     try:
         if on_progress is None and cancel_check is None:
-            if hasattr(proc, "communicate"):
-                try:
-                    proc.communicate(timeout=REFLOW_TIMEOUT_SECONDS)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.communicate(timeout=10)
-                    tmp.unlink(missing_ok=True)
-                    return STATUS_FAILED, "重排超时"
+            try:
+                proc.communicate(timeout=REFLOW_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate(timeout=10)
+                tmp.unlink(missing_ok=True)
+                return STATUS_FAILED, "重排超时"
         else:
-            threads = []
-            if on_progress is not None:
-                threads = [
-                    threading.Thread(target=_drain, args=(proc.stdout, [], on_progress), daemon=True),
-                    threading.Thread(target=_drain, args=(proc.stderr, [], None), daemon=True),
-                ]
-                for thread in threads:
-                    thread.start()
+            threads = [
+                threading.Thread(target=_drain, args=(proc.stdout, [], on_progress), daemon=True),
+                threading.Thread(target=_drain, args=(proc.stderr, [], None), daemon=True),
+            ]
+            for thread in threads:
+                thread.start()
             deadline = time.monotonic() + REFLOW_TIMEOUT_SECONDS
             while True:
                 try:
