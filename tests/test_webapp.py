@@ -72,9 +72,11 @@ class TestSettingsModule:
 
     def test_save_load_roundtrip(self, tmp_path):
         settings_mod.save({"output_dir": r"D:\Out", "engine_path": "x.exe",
-                           "upload_limit_mb": 50}, base_dir=tmp_path)
+                           "upload_limit_mb": 50, "k2pdfopt_path": r"D:\Tools\k2pdfopt.exe"},
+                          base_dir=tmp_path)
         assert settings_mod.load(tmp_path)["output_dir"] == r"D:\Out"
         assert settings_mod.load(tmp_path)["upload_limit_mb"] == 50
+        assert settings_mod.load(tmp_path)["k2pdfopt_path"] == r"D:\Tools\k2pdfopt.exe"
 
     def test_corrupted_file_falls_back_to_defaults(self, tmp_path):
         (tmp_path / "settings.json").write_text("{bad json", encoding="utf-8")
@@ -879,6 +881,19 @@ class TestShortcut:
 
 
 class TestWatchConvert:
+    def test_no_created_tasks_returns_400(self, client, app_env, tmp_path, monkeypatch):
+        folder = tmp_path / "watched"
+        folder.mkdir()
+        src = folder / "book.mobi"
+        src.write_bytes(b"x")
+        os_utime_past(src)
+        client.post("/api/watch", json={"rules": [{"folder": str(folder), "format": "epub"}]})
+        app_env.extensions["watcher"].scan_once()
+        monkeypatch.setattr(app_env.extensions["task_manager"], "create_path_tasks", lambda *a, **k: [])
+        response = client.post("/api/watch-convert", json={"paths": [str(src)]})
+        assert response.status_code == 400
+        assert "未创建" in response.get_json()["error"]
+
     def test_convert_wrong_format_violation(self, client, app_env, tmp_path):
         set_fake_engine(app_env)
         folder = tmp_path / "书库"

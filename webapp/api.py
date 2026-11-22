@@ -497,6 +497,8 @@ def watch_convert():
             created.extend(manager.create_path_tasks(paths, fmt, out_dir, allowed_roots=roots))
     except ec.EngineNotFoundError:
         return jsonify({"error": "未找到 Calibre 转换引擎", "engine": engine_state()}), 409
+    if not created:
+        return jsonify({"error": "所选文件未创建任何转换任务（文件可能已不存在）"}), 400
     manager.registered_dirs.add(str(out_dir.resolve()))
     return jsonify({"tasks": [public_task(task) for task in created]}), 201
 
@@ -570,7 +572,7 @@ def open_folder():
 @bp.get("/api/settings")
 def get_settings():
     data = _settings_data()
-    return jsonify({**public_settings(data), "k2pdfopt_path": data.get("k2pdfopt_path", ""), "engine": engine_state()})
+    return jsonify({**public_settings(data), "engine": engine_state()})
 
 
 @bp.post("/api/settings")
@@ -620,4 +622,4 @@ def post_settings():
         manager.registered_dirs.add(str(Path(data["output_dir"]).resolve()))
     log.info("设置已保存：输出目录=%r 引擎路径=%r 上传上限=%dMB",
              data["output_dir"], data["engine_path"], data["upload_limit_mb"])
-    return jsonify({**public_settings(data), "k2pdfopt_path": data.get("k2pdfopt_path", ""), "engine": engine_state()})
+    return jsonify({**public_settings(data), "engine": engine_state()})
