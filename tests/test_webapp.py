@@ -494,6 +494,14 @@ class TestSettingsApi:
         assert resp.status_code == 200
         assert client.get("/api/settings").get_json()["k2pdfopt_path"] == str(tool)
         assert client.post("/api/settings", json={"k2pdfopt_path": "relative"}).status_code == 400
+        assert client.post("/api/settings", json={"k2pdfopt_path": str(tmp_path)}).status_code == 400
+
+    def test_output_dir_setting_refreshes_watcher_skip_roots(self, client, app_env, tmp_path):
+        out = tmp_path / "new-output"
+        assert client.post("/api/settings", json={"output_dir": str(out)}).status_code == 200
+        assert app_env.extensions["watcher"]._skip_roots == [str(out.resolve())]
+        assert client.post("/api/settings", json={"output_dir": ""}).status_code == 200
+        assert app_env.extensions["watcher"]._skip_roots == []
 
 
 class TestApiReflow:
@@ -501,15 +509,35 @@ class TestApiReflow:
         state = client.get("/api/status").get_json()["k2pdfopt"]
         assert set(state) == {"installed", "path"}
 
-    def test_reflow_missing_engine_returns_409(self, client, tmp_path):
-        src = tmp_path / "source.pdf"
+    def test_reflow_missing_engine_returns_409(self, client, app_env):
+        src = app_env.extensions["task_manager"].upload_dir / "source.pdf"
+        src.parent.mkdir(parents=True, exist_ok=True)
         src.write_bytes(b"pdf")
+        app_env.extensions["task_manager"].k2_resolver = lambda: None
         response = client.post("/api/reflow", json={"paths": [str(src)]})
         assert response.status_code == 409
         assert "k2pdfopt" in response.get_json()
 
+    def test_reflow_invalid_paths_return_400(self, client, tmp_path):
+        good = tmp_path / "good.pdf"
+        good.write_bytes(b"pdf")
+        missing = tmp_path / "missing.pdf"
+        for path in ("relative.pdf", str(tmp_path / "not.pdf"), str(missing)):
+            response = client.post("/api/reflow", json={"paths": [path]})
+            assert response.status_code == 400
+
+    def test_reflow_rejects_path_outside_allowed_roots(self, client, app_env, tmp_path):
+        src = tmp_path / "outside" / "source.pdf"
+        src.parent.mkdir()
+        src.write_bytes(b"pdf")
+        app_env.extensions["task_manager"].k2_resolver = lambda: "fake-k2"
+        response = client.post("/api/reflow", json={"paths": [str(src)]})
+        assert response.status_code == 400
+        assert "监听目录" in response.get_json()["error"]
+
     def test_reflow_creates_reflow_tasks(self, client, app_env, tmp_path):
-        src = tmp_path / "source.pdf"
+        src = app_env.extensions["task_manager"].upload_dir / "source.pdf"
+        src.parent.mkdir(parents=True, exist_ok=True)
         src.write_bytes(b"pdf")
         mgr = app_env.extensions["task_manager"]
         mgr.k2_resolver = lambda: "fake-k2"
@@ -1213,6 +1241,42 @@ class TestWatcherRecursive:
         }])
         w._skip_roots = [str(out)]
         assert not any("converted" in v["path"] for v in w.scan_once()["violations"])
+
+    def test_recursive_scan_does_not_follow_symlinked_directory(self, tmp_path):
+        import os
+        target = tmp_path / "target"
+        target.mkdir()
+        hidden_book = target / "book.mobi"
+        hidden_book.write_bytes(b"x")
+        os_utime_past(hidden_book)
+        root = tmp_path / "root"
+        root.mkdir()
+        link = root / "linked"
+        try:
+            os.symlink(target, link, target_is_directory=True)
+        except (OSError, PermissionError) as exc:
+            pytest.skip(f"directory symlink unavailable: {exc}")
+        w = self._watcher_with(tmp_path, [{"folder": str(root), "format": "epub", "recursive": True}])
+        assert not w.scan_once()["violations"]
+
+    def test_recursive_scan_stops_at_file_limit(self, tmp_path, monkeypatch):
+        for index in range(4):
+            file = tmp_path / f"{index}.mobi"
+            file.write_bytes(b"x")
+            os_utime_past(file)
+        monkeypatch.setattr(watcher_mod, "MAX_FILES_PER_RULE", 2)
+        w = self._watcher_with(tmp_path, [{"folder": str(tmp_path), "format": "epub", "recursive": True}])
+        assert len(w.scan_once()["violations"]) == 2
+
+    def test_recursive_scan_skips_protected_directory_prefixes(self, tmp_path):
+        for dirname in (".hidden", "~$temp", "$recycle"):
+            folder = tmp_path / dirname
+            folder.mkdir()
+            book = folder / "book.mobi"
+            book.write_bytes(b"x")
+            os_utime_past(book)
+        w = self._watcher_with(tmp_path, [{"folder": str(tmp_path), "format": "epub", "recursive": True}])
+        assert not w.scan_once()["violations"]
 
 
 class TestAutoConvert:

@@ -107,7 +107,8 @@ V1.5 已落地：扫描版 PDF k2pdfopt 重排、监听递归子目录、转换�
 
 ## 路线图
 
-- [ ] 扫描版 PDF：k2pdfopt 重排 + 可选 OCR（迁移自 kindle-auto-convert）
-- [ ] 递归扫描子文件夹、转换日志文件
+- [x] 扫描版 PDF：k2pdfopt 重排
+- [x] 递归扫描子文件夹、转换日志文件
 - [ ] 一本书同时导出多种格式
+- [ ] 可选 OCR（迁移自 kindle-auto-convert）
 - [ ] 旧项目 USB 设备监听 / Kindle 自动转换功能的迁移

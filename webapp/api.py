@@ -239,8 +239,13 @@ def api_reflow():
     if not out_dir.is_absolute():
         return jsonify({"error": "输出目录必须是绝对路径"}), 400
     manager = _manager()
+    watcher = _watcher()
+    allowed_roots = [manager.upload_dir, *manager.registered_dirs]
+    allowed_roots.extend(rule["folder"] for rule in watcher.snapshot()["rules"])
+    if any(not tasks_mod.path_under_roots(path, allowed_roots) for path in cleaned):
+        return jsonify({"error": "源文件不在允许的上传目录或监听目录内"}), 400
     try:
-        created = manager.create_reflow_tasks(cleaned, out_dir)
+        created = manager.create_reflow_tasks(cleaned, out_dir, allowed_roots=allowed_roots)
     except tasks_mod.K2NotInstalledError as exc:
         return jsonify({"error": str(exc), "k2pdfopt": _k2_state()}), 409
     manager.registered_dirs.add(str(out_dir.resolve()))
@@ -595,8 +600,8 @@ def post_settings():
 
     if "k2pdfopt_path" in body:
         value = str(body["k2pdfopt_path"] or "").strip()
-        if value and (not Path(value).is_absolute() or not Path(value).exists()):
-            return jsonify({"error": "k2pdfopt 路径必须是存在的绝对路径"}), 400
+        if value and (not Path(value).is_absolute() or not Path(value).is_file()):
+            return jsonify({"error": "必须指向存在的 k2pdfopt 可执行文件"}), 400
         data["k2pdfopt_path"] = value
 
     if "upload_limit_mb" in body:
@@ -620,6 +625,7 @@ def post_settings():
     manager = _manager()
     if data["output_dir"]:
         manager.registered_dirs.add(str(Path(data["output_dir"]).resolve()))
+    _watcher()._skip_roots = [str(Path(data["output_dir"]).resolve())] if data["output_dir"] else []
     log.info("设置已保存：输出目录=%r 引擎路径=%r 上传上限=%dMB",
              data["output_dir"], data["engine_path"], data["upload_limit_mb"])
     return jsonify({**public_settings(data), "engine": engine_state()})

@@ -615,23 +615,31 @@ class TestK2pdfoptResolve:
         assert ec.find_k2pdfopt(tmp_path) is None
 
     def test_resolve_k2pdfopt_manual_wins(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(ec.shutil, "which", lambda name: None)
+        path_hit = tmp_path / "path-k2pdfopt.exe"
+        path_hit.write_bytes(b"x")
+        monkeypatch.setattr(ec.shutil, "which", lambda name: str(path_hit))
         manual = tmp_path / "my-k2pdfopt.exe"
         manual.write_bytes(b"x")
         assert ec.resolve_k2pdfopt(base_dir=tmp_path, manual_path=str(manual)) == manual
 
-    def test_resolve_k2pdfopt_portable_wins_over_manual(self, tmp_path):
+    def test_resolve_k2pdfopt_portable_wins_over_manual(self, tmp_path, monkeypatch):
         portable = tmp_path / "engines" / "k2pdfopt"
         portable.mkdir(parents=True)
         exe = portable / "k2pdfopt.exe"
         exe.write_bytes(b"x")
         manual = tmp_path / "my-k2pdfopt.exe"
         manual.write_bytes(b"x")
+        path_hit = tmp_path / "path-k2pdfopt.exe"
+        path_hit.write_bytes(b"x")
+        monkeypatch.setattr(ec.shutil, "which", lambda name: str(path_hit))
         assert ec.resolve_k2pdfopt(base_dir=tmp_path, manual_path=str(manual)) == exe
 
-    def test_resolve_k2pdfopt_manual_not_file_falls_back(self, tmp_path):
+    def test_resolve_k2pdfopt_manual_not_file_falls_back(self, tmp_path, monkeypatch):
         ghost = tmp_path / "ghost.exe"
-        assert ec.resolve_k2pdfopt(base_dir=tmp_path, manual_path=str(ghost)) is None
+        path_hit = tmp_path / "path-k2pdfopt.exe"
+        path_hit.write_bytes(b"x")
+        monkeypatch.setattr(ec.shutil, "which", lambda name: str(path_hit))
+        assert ec.resolve_k2pdfopt(base_dir=tmp_path, manual_path=str(ghost)) == path_hit
 
     def test_resolve_k2pdfopt_default_base_is_cwd(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
