@@ -200,7 +200,7 @@ window.Shudu = window.Shudu || {};
       });
     }).then(function () {
       S.$("x-setdlg").close();
-      return S.loadStatus();
+      return S.loadStatus().then(S.renderK2Status);
     }).catch(function (err) {
       if (!err.network) S.toast(err.message, "warn");
     });

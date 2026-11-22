@@ -33,6 +33,7 @@ window.Shudu = window.Shudu || {};
       var badge = S.$("x-k2status");
       S.state.status = body;
       var k2 = body.k2pdfopt || {};
+      badge.textContent = "";
       badge.textContent = k2.installed ? "k2pdfopt 已就绪" : "k2pdfopt 未检测到";
       badge.title = k2.path || k2.error || "";
       if (!k2.installed) {
@@ -121,7 +122,7 @@ window.Shudu = window.Shudu || {};
       var flag = S.el("span", "x-flagwarn", "扫描版");
       flag.title = "疑似扫描版 PDF（无文字层），转成文本格式可能内容缺失";
       nameRow.appendChild(flag);
-      if (!upload.removed && String(upload.format).toLowerCase() === "pdf") {
+      if (!upload.removed && String(upload.format).toLowerCase() === "pdf" && upload.stored_path) {
         var reflowBtn = S.el("button", "x-btn x-btnsm", "重排");
         reflowBtn.type = "button";
         reflowBtn.addEventListener("click", async function () {
@@ -323,6 +324,7 @@ window.Shudu = window.Shudu || {};
 
   // ── 对外导出 ──
   S.renderEngineBadge = renderEngineBadge;
+  S.renderK2Status = renderK2Status;
   renderK2Status();
   S.renderFormatButtons = renderFormatButtons;
   S.renderAcceptHint = renderAcceptHint;
