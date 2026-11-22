@@ -58,6 +58,7 @@ def migrate_watch(data):
                 "folder": str(data["watch_folder"]).strip(),
                 "format": str(data.get("watch_format") or "epub").strip().lower(),
                 "auto_convert": False,
+                "recursive": False,
             })
         data["watch_rules"] = rules
     return data

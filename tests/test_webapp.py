@@ -17,6 +17,7 @@ import ebook_converter as ec
 from webapp import create_app
 from webapp import settings as settings_mod
 from webapp import tasks as tasks_mod
+from webapp import watcher as watcher_mod
 
 
 @pytest.fixture()
@@ -1090,6 +1091,70 @@ class TestWatch:
         body = client.get("/api/tasks").get_json()
         assert "engine" in body
         assert body["engine"]["install"]["state"] == "idle"
+
+
+class TestWatcherRecursive:
+    def _watcher_with(self, tmp_path, rules):
+        return watcher_mod.FolderWatcher({"watch_rules": rules, "watch_interval": 5})
+
+    def test_normalize_rules_keeps_recursive(self):
+        rules = watcher_mod.normalize_rules([
+            {"folder": "C:/a", "format": "EPUB", "recursive": True},
+            {"folder": "C:/b", "format": "epub"},
+        ])
+        assert rules[0]["recursive"] is True
+        assert rules[1]["recursive"] is False
+
+    def test_scan_once_finds_nested_violation(self, tmp_path):
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        book = sub / "book.mobi"
+        book.write_bytes(b"x")
+        os_utime_past(book)
+        w = self._watcher_with(tmp_path, [{
+            "id": "1", "folder": str(tmp_path), "format": "epub",
+            "auto_convert": False, "recursive": True,
+        }])
+        assert any(v["name"] == "book.mobi" for v in w.scan_once()["violations"])
+
+    def test_scan_once_nonrecursive_skips_nested(self, tmp_path):
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        book = sub / "book.mobi"
+        book.write_bytes(b"x")
+        os_utime_past(book)
+        w = self._watcher_with(tmp_path, [{
+            "id": "1", "folder": str(tmp_path), "format": "epub",
+            "auto_convert": False, "recursive": False,
+        }])
+        assert not any(v["name"] == "book.mobi" for v in w.scan_once()["violations"])
+
+    def test_scan_once_respects_depth_limit(self, tmp_path):
+        deep = tmp_path
+        for i in range(12):
+            deep = deep / f"d{i}"
+            deep.mkdir()
+        book = deep / "book.mobi"
+        book.write_bytes(b"x")
+        os_utime_past(book)
+        w = self._watcher_with(tmp_path, [{
+            "id": "1", "folder": str(tmp_path), "format": "epub",
+            "auto_convert": False, "recursive": True,
+        }])
+        assert not any(v["name"] == "book.mobi" for v in w.scan_once()["violations"])
+
+    def test_scan_once_skips_output_dir_subtree(self, tmp_path):
+        out = tmp_path / "converted"
+        out.mkdir()
+        book = out / "book.mobi"
+        book.write_bytes(b"x")
+        os_utime_past(book)
+        w = self._watcher_with(tmp_path, [{
+            "id": "1", "folder": str(tmp_path), "format": "epub",
+            "auto_convert": False, "recursive": True,
+        }])
+        w._skip_roots = [str(out)]
+        assert not any("converted" in v["path"] for v in w.scan_once()["violations"])
 
 
 class TestAutoConvert:
