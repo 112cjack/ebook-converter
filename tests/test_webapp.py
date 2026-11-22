@@ -129,6 +129,11 @@ class TestUpload:
         assert body["uploads"][0]["name"] == "evil_book.epub" or "\\" not in body["uploads"][0]["name"]
         assert "/" not in body["uploads"][0]["name"]
 
+    def test_public_upload_exposes_stored_path(self, client, app_env):
+        body = upload_file(client, "book.epub").get_json()["uploads"][0]
+        record = app_env.extensions["task_manager"].uploads[body["id"]]
+        assert Path(body["stored_path"]) == app_env.extensions["task_manager"].upload_path(record)
+
 
 # ── 上传流式落盘 ──
 
@@ -479,6 +484,42 @@ class TestSettingsApi:
         resp = client.post("/api/settings", json={"engine_path": "X:/no/such/engine.exe"})
         assert resp.status_code == 400
         assert "不存在" in resp.get_json()["error"]
+
+    def test_k2pdfopt_path_roundtrip_and_validation(self, client, tmp_path):
+        tool = tmp_path / "k2pdfopt.exe"
+        tool.write_bytes(b"x")
+        resp = client.post("/api/settings", json={"k2pdfopt_path": str(tool)})
+        assert resp.status_code == 200
+        assert client.get("/api/settings").get_json()["k2pdfopt_path"] == str(tool)
+        assert client.post("/api/settings", json={"k2pdfopt_path": "relative"}).status_code == 400
+
+
+class TestApiReflow:
+    def test_status_includes_k2pdfopt(self, client):
+        state = client.get("/api/status").get_json()["k2pdfopt"]
+        assert set(state) == {"installed", "path"}
+
+    def test_reflow_missing_engine_returns_409(self, client, tmp_path):
+        src = tmp_path / "source.pdf"
+        src.write_bytes(b"pdf")
+        response = client.post("/api/reflow", json={"paths": [str(src)]})
+        assert response.status_code == 409
+        assert "k2pdfopt" in response.get_json()
+
+    def test_reflow_creates_reflow_tasks(self, client, app_env, tmp_path):
+        src = tmp_path / "source.pdf"
+        src.write_bytes(b"pdf")
+        mgr = app_env.extensions["task_manager"]
+        mgr.k2_resolver = lambda: "fake-k2"
+        response = client.post("/api/reflow", json={"paths": [str(src)], "output_dir": str(tmp_path / "out")})
+        assert response.status_code == 201
+        assert response.get_json()["tasks"][0]["kind"] == "reflow"
+
+    def test_watch_accepts_recursive(self, client, tmp_path):
+        response = client.post("/api/watch", json={"rules": [{
+            "folder": str(tmp_path), "format": "epub", "recursive": True,
+        }]})
+        assert response.get_json()["rules"][0]["recursive"] is True
 
 
 # ── 健壮性基座 ──
@@ -864,9 +905,11 @@ class TestWatchConvert:
             final["status"], final["error"], final["error_detail"], final["message"])
         assert (out / "旧书.epub").exists()
         assert mobi.exists()  # 源文件永不删除（转换的是复制进上传目录的副本）
-        # 副本进了上传列表，走正常渲染/移除链路
+        # 按源路径直接建任务，不复制进上传列表
         listing = client.get("/api/tasks").get_json()
-        assert any(u["name"] == "旧书.mobi" for u in listing["uploads"])
+        assert not any(u["name"] == "旧书.mobi" for u in listing["uploads"])
+        task_record = app_env.extensions["task_manager"].tasks[resp.get_json()["tasks"][0]["id"]]
+        assert Path(task_record["src_path"]).resolve() == mobi.resolve()
 
     def test_mixed_formats_converted_per_rule(self, client, app_env, tmp_path):
         """两条规则两种期望格式：一键转换按各自格式分组创建任务。"""
