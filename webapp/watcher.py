@@ -3,7 +3,8 @@
 
 规则来自 settings 的 watch_rules 列表（每条：folder / format / auto_convert），
 由服务层共享的 settings 字典实时读取，改规则无需重启线程。巡检只扫描文件夹
-第一层；跳过隐藏/临时文件与最近写入的文件（防半成品误报）。
+默认扫描第一层；规则勾选 recursive 时递归子目录（含护栏），并跳过隐藏/临时文件
+与最近写入的文件（防半成品误报）。
 
 自动转换：规则开启 auto_convert 时，新出现的「格式不符」违规文件经注入的
 回调（服务层复制进上传链路）按该规则期望格式创建转换任务；同一文件内容
@@ -11,6 +12,7 @@
 """
 
 import logging
+import os
 import threading
 import time
 from pathlib import Path
@@ -32,6 +34,40 @@ KIND_LABEL = {
 DEFAULT_INTERVAL = 5
 MIN_INTERVAL = 5
 MAX_INTERVAL = 60
+
+MAX_RECURSIVE_DEPTH = 10
+MAX_FILES_PER_RULE = 5000
+SKIP_DIR_PREFIXES = (".", "~$", "$")
+
+
+def _iter_files(folder: Path, recursive: bool, skip_roots=()):
+    """产出待检查的文件；递归扫描受深度、数量及跳过目录护栏限制。"""
+    if not recursive:
+        for entry in sorted(folder.iterdir(), key=lambda p: p.name.lower()):
+            if entry.is_file() and not entry.name.startswith(SKIP_DIR_PREFIXES):
+                yield entry
+        return
+
+    count = 0
+    resolved_skip_roots = [Path(root).resolve() for root in skip_roots if root]
+    for root, dirs, files in os.walk(folder, followlinks=False):
+        root_path = Path(root)
+        if len(root_path.relative_to(folder).parts) > MAX_RECURSIVE_DEPTH:
+            dirs[:] = []
+            continue
+        dirs[:] = [name for name in dirs if not name.startswith(SKIP_DIR_PREFIXES)]
+        resolved_root = root_path.resolve()
+        if any(resolved_root == skip_root or skip_root in resolved_root.parents
+               for skip_root in resolved_skip_roots):
+            dirs[:] = []
+            continue
+        for name in sorted(files, key=str.lower):
+            if name.startswith(SKIP_DIR_PREFIXES):
+                continue
+            count += 1
+            if count > MAX_FILES_PER_RULE:
+                return
+            yield root_path / name
 
 
 def classify(entry, expected_format):
@@ -64,6 +100,7 @@ def normalize_rules(raw_rules):
             "folder": folder,
             "format": fmt,
             "auto_convert": bool(item.get("auto_convert")),
+            "recursive": bool(item.get("recursive")),
         })
     return rules
 
@@ -74,6 +111,7 @@ class FolderWatcher:
     def __init__(self, settings_data, auto_convert_handler=None):
         self._settings = settings_data  # 与 api/settings 共享的可变字典
         self._auto_convert = auto_convert_handler  # (paths, fmt) -> 创建任务数
+        self._skip_roots = []  # 外部注入的输出目录，递归扫描时跳过
         self._lock = threading.Lock()
         self._notified = set()   # 已提示过的违规路径（文件移走后再出现会重新提示）
         self._auto_done = {}     # 已自动转换的 path -> (mtime, size) 指纹
@@ -101,9 +139,7 @@ class FolderWatcher:
             if not folder.is_dir():
                 unreachable.append(rule["folder"])
                 continue
-            for entry in sorted(folder.iterdir(), key=lambda p: p.name.lower()):
-                if not entry.is_file() or entry.name.startswith((".", "~$", "$")):
-                    continue
+            for entry in _iter_files(folder, rule["recursive"], self._skip_roots):
                 try:
                     if now - entry.stat().st_mtime < STABLE_WINDOW_SECONDS:
                         continue  # 刚出现的文件，等它写完再判

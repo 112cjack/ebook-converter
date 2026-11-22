@@ -16,6 +16,8 @@ import pytest
 import ebook_converter as ec
 from webapp import create_app
 from webapp import settings as settings_mod
+from webapp import tasks as tasks_mod
+from webapp import watcher as watcher_mod
 
 
 @pytest.fixture()
@@ -70,9 +72,11 @@ class TestSettingsModule:
 
     def test_save_load_roundtrip(self, tmp_path):
         settings_mod.save({"output_dir": r"D:\Out", "engine_path": "x.exe",
-                           "upload_limit_mb": 50}, base_dir=tmp_path)
+                           "upload_limit_mb": 50, "k2pdfopt_path": r"D:\Tools\k2pdfopt.exe"},
+                          base_dir=tmp_path)
         assert settings_mod.load(tmp_path)["output_dir"] == r"D:\Out"
         assert settings_mod.load(tmp_path)["upload_limit_mb"] == 50
+        assert settings_mod.load(tmp_path)["k2pdfopt_path"] == r"D:\Tools\k2pdfopt.exe"
 
     def test_corrupted_file_falls_back_to_defaults(self, tmp_path):
         (tmp_path / "settings.json").write_text("{bad json", encoding="utf-8")
@@ -126,6 +130,11 @@ class TestUpload:
         body = resp.get_json()
         assert body["uploads"][0]["name"] == "evil_book.epub" or "\\" not in body["uploads"][0]["name"]
         assert "/" not in body["uploads"][0]["name"]
+
+    def test_public_upload_exposes_stored_path(self, client, app_env):
+        body = upload_file(client, "book.epub").get_json()["uploads"][0]
+        record = app_env.extensions["task_manager"].uploads[body["id"]]
+        assert Path(body["stored_path"]) == app_env.extensions["task_manager"].upload_path(record)
 
 
 # ── 上传流式落盘 ──
@@ -477,6 +486,70 @@ class TestSettingsApi:
         resp = client.post("/api/settings", json={"engine_path": "X:/no/such/engine.exe"})
         assert resp.status_code == 400
         assert "不存在" in resp.get_json()["error"]
+
+    def test_k2pdfopt_path_roundtrip_and_validation(self, client, tmp_path):
+        tool = tmp_path / "k2pdfopt.exe"
+        tool.write_bytes(b"x")
+        resp = client.post("/api/settings", json={"k2pdfopt_path": str(tool)})
+        assert resp.status_code == 200
+        assert client.get("/api/settings").get_json()["k2pdfopt_path"] == str(tool)
+        assert client.post("/api/settings", json={"k2pdfopt_path": "relative"}).status_code == 400
+        assert client.post("/api/settings", json={"k2pdfopt_path": str(tmp_path)}).status_code == 400
+
+    def test_output_dir_setting_refreshes_watcher_skip_roots(self, client, app_env, tmp_path):
+        out = tmp_path / "new-output"
+        assert client.post("/api/settings", json={"output_dir": str(out)}).status_code == 200
+        assert app_env.extensions["watcher"]._skip_roots == [str(out.resolve())]
+        assert client.post("/api/settings", json={"output_dir": ""}).status_code == 200
+        assert app_env.extensions["watcher"]._skip_roots == []
+
+
+class TestApiReflow:
+    def test_status_includes_k2pdfopt(self, client):
+        state = client.get("/api/status").get_json()["k2pdfopt"]
+        assert set(state) == {"installed", "path"}
+
+    def test_reflow_missing_engine_returns_409(self, client, app_env):
+        src = app_env.extensions["task_manager"].upload_dir / "source.pdf"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_bytes(b"pdf")
+        app_env.extensions["task_manager"].k2_resolver = lambda: None
+        response = client.post("/api/reflow", json={"paths": [str(src)]})
+        assert response.status_code == 409
+        assert "k2pdfopt" in response.get_json()
+
+    def test_reflow_invalid_paths_return_400(self, client, tmp_path):
+        good = tmp_path / "good.pdf"
+        good.write_bytes(b"pdf")
+        missing = tmp_path / "missing.pdf"
+        for path in ("relative.pdf", str(tmp_path / "not.pdf"), str(missing)):
+            response = client.post("/api/reflow", json={"paths": [path]})
+            assert response.status_code == 400
+
+    def test_reflow_rejects_path_outside_allowed_roots(self, client, app_env, tmp_path):
+        src = tmp_path / "outside" / "source.pdf"
+        src.parent.mkdir()
+        src.write_bytes(b"pdf")
+        app_env.extensions["task_manager"].k2_resolver = lambda: "fake-k2"
+        response = client.post("/api/reflow", json={"paths": [str(src)]})
+        assert response.status_code == 400
+        assert "监听目录" in response.get_json()["error"]
+
+    def test_reflow_creates_reflow_tasks(self, client, app_env, tmp_path):
+        src = app_env.extensions["task_manager"].upload_dir / "source.pdf"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_bytes(b"pdf")
+        mgr = app_env.extensions["task_manager"]
+        mgr.k2_resolver = lambda: "fake-k2"
+        response = client.post("/api/reflow", json={"paths": [str(src)], "output_dir": str(tmp_path / "out")})
+        assert response.status_code == 201
+        assert response.get_json()["tasks"][0]["kind"] == "reflow"
+
+    def test_watch_accepts_recursive(self, client, tmp_path):
+        response = client.post("/api/watch", json={"rules": [{
+            "folder": str(tmp_path), "format": "epub", "recursive": True,
+        }]})
+        assert response.get_json()["rules"][0]["recursive"] is True
 
 
 # ── 健壮性基座 ──
@@ -836,6 +909,19 @@ class TestShortcut:
 
 
 class TestWatchConvert:
+    def test_no_created_tasks_returns_400(self, client, app_env, tmp_path, monkeypatch):
+        folder = tmp_path / "watched"
+        folder.mkdir()
+        src = folder / "book.mobi"
+        src.write_bytes(b"x")
+        os_utime_past(src)
+        client.post("/api/watch", json={"rules": [{"folder": str(folder), "format": "epub"}]})
+        app_env.extensions["watcher"].scan_once()
+        monkeypatch.setattr(app_env.extensions["task_manager"], "create_path_tasks", lambda *a, **k: [])
+        response = client.post("/api/watch-convert", json={"paths": [str(src)]})
+        assert response.status_code == 400
+        assert "未创建" in response.get_json()["error"]
+
     def test_convert_wrong_format_violation(self, client, app_env, tmp_path):
         set_fake_engine(app_env)
         folder = tmp_path / "书库"
@@ -862,9 +948,11 @@ class TestWatchConvert:
             final["status"], final["error"], final["error_detail"], final["message"])
         assert (out / "旧书.epub").exists()
         assert mobi.exists()  # 源文件永不删除（转换的是复制进上传目录的副本）
-        # 副本进了上传列表，走正常渲染/移除链路
+        # 按源路径直接建任务，不复制进上传列表
         listing = client.get("/api/tasks").get_json()
-        assert any(u["name"] == "旧书.mobi" for u in listing["uploads"])
+        assert not any(u["name"] == "旧书.mobi" for u in listing["uploads"])
+        task_record = app_env.extensions["task_manager"].tasks[resp.get_json()["tasks"][0]["id"]]
+        assert Path(task_record["src_path"]).resolve() == mobi.resolve()
 
     def test_mixed_formats_converted_per_rule(self, client, app_env, tmp_path):
         """两条规则两种期望格式：一键转换按各自格式分组创建任务。"""
@@ -1091,6 +1179,106 @@ class TestWatch:
         assert body["engine"]["install"]["state"] == "idle"
 
 
+class TestWatcherRecursive:
+    def _watcher_with(self, tmp_path, rules):
+        return watcher_mod.FolderWatcher({"watch_rules": rules, "watch_interval": 5})
+
+    def test_normalize_rules_keeps_recursive(self):
+        rules = watcher_mod.normalize_rules([
+            {"folder": "C:/a", "format": "EPUB", "recursive": True},
+            {"folder": "C:/b", "format": "epub"},
+        ])
+        assert rules[0]["recursive"] is True
+        assert rules[1]["recursive"] is False
+
+    def test_scan_once_finds_nested_violation(self, tmp_path):
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        book = sub / "book.mobi"
+        book.write_bytes(b"x")
+        os_utime_past(book)
+        w = self._watcher_with(tmp_path, [{
+            "id": "1", "folder": str(tmp_path), "format": "epub",
+            "auto_convert": False, "recursive": True,
+        }])
+        assert any(v["name"] == "book.mobi" for v in w.scan_once()["violations"])
+
+    def test_scan_once_nonrecursive_skips_nested(self, tmp_path):
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        book = sub / "book.mobi"
+        book.write_bytes(b"x")
+        os_utime_past(book)
+        w = self._watcher_with(tmp_path, [{
+            "id": "1", "folder": str(tmp_path), "format": "epub",
+            "auto_convert": False, "recursive": False,
+        }])
+        assert not any(v["name"] == "book.mobi" for v in w.scan_once()["violations"])
+
+    def test_scan_once_respects_depth_limit(self, tmp_path):
+        deep = tmp_path
+        for i in range(12):
+            deep = deep / f"d{i}"
+            deep.mkdir()
+        book = deep / "book.mobi"
+        book.write_bytes(b"x")
+        os_utime_past(book)
+        w = self._watcher_with(tmp_path, [{
+            "id": "1", "folder": str(tmp_path), "format": "epub",
+            "auto_convert": False, "recursive": True,
+        }])
+        assert not any(v["name"] == "book.mobi" for v in w.scan_once()["violations"])
+
+    def test_scan_once_skips_output_dir_subtree(self, tmp_path):
+        out = tmp_path / "converted"
+        out.mkdir()
+        book = out / "book.mobi"
+        book.write_bytes(b"x")
+        os_utime_past(book)
+        w = self._watcher_with(tmp_path, [{
+            "id": "1", "folder": str(tmp_path), "format": "epub",
+            "auto_convert": False, "recursive": True,
+        }])
+        w._skip_roots = [str(out)]
+        assert not any("converted" in v["path"] for v in w.scan_once()["violations"])
+
+    def test_recursive_scan_does_not_follow_symlinked_directory(self, tmp_path):
+        import os
+        target = tmp_path / "target"
+        target.mkdir()
+        hidden_book = target / "book.mobi"
+        hidden_book.write_bytes(b"x")
+        os_utime_past(hidden_book)
+        root = tmp_path / "root"
+        root.mkdir()
+        link = root / "linked"
+        try:
+            os.symlink(target, link, target_is_directory=True)
+        except (OSError, PermissionError) as exc:
+            pytest.skip(f"directory symlink unavailable: {exc}")
+        w = self._watcher_with(tmp_path, [{"folder": str(root), "format": "epub", "recursive": True}])
+        assert not w.scan_once()["violations"]
+
+    def test_recursive_scan_stops_at_file_limit(self, tmp_path, monkeypatch):
+        for index in range(4):
+            file = tmp_path / f"{index}.mobi"
+            file.write_bytes(b"x")
+            os_utime_past(file)
+        monkeypatch.setattr(watcher_mod, "MAX_FILES_PER_RULE", 2)
+        w = self._watcher_with(tmp_path, [{"folder": str(tmp_path), "format": "epub", "recursive": True}])
+        assert len(w.scan_once()["violations"]) == 2
+
+    def test_recursive_scan_skips_protected_directory_prefixes(self, tmp_path):
+        for dirname in (".hidden", "~$temp", "$recycle"):
+            folder = tmp_path / dirname
+            folder.mkdir()
+            book = folder / "book.mobi"
+            book.write_bytes(b"x")
+            os_utime_past(book)
+        w = self._watcher_with(tmp_path, [{"folder": str(tmp_path), "format": "epub", "recursive": True}])
+        assert not w.scan_once()["violations"]
+
+
 class TestAutoConvert:
     def _setup(self, app_env, tmp_path):
         folder = tmp_path / "书库"
@@ -1172,6 +1360,122 @@ class TestAutoConvert:
         state = app_env.extensions["watcher"].scan_once()
         assert state["auto_converted"] == []
         assert client.get("/api/tasks").get_json()["tasks"] == []
+
+
+class TestReflowTasks:
+    def _make_manager(self, tmp_path, k2=None):
+        mgr = tasks_mod.TaskManager(tmp_path / "uploads", engine_resolver=lambda: "engine")
+        mgr.k2_resolver = (lambda: k2) if k2 else (lambda: None)
+        return mgr
+
+    def test_create_reflow_tasks_builds_k2opt_name(self, tmp_path):
+        mgr = self._make_manager(tmp_path, k2="k2")
+        src = tmp_path / "scan.pdf"
+        src.write_bytes(b"pdf")
+        created = mgr.create_reflow_tasks([src], tmp_path / "out")
+        assert len(created) == 1
+        task = created[0]
+        assert task["kind"] == "reflow"
+        assert Path(task["output_path"]).name == "scan_k2opt.pdf"
+        assert task["upload_id"] is None
+        assert task["src_path"] == str(src.resolve())
+
+    def test_create_reflow_tasks_rejects_outside_roots(self, tmp_path):
+        mgr = self._make_manager(tmp_path, k2="k2")
+        src = tmp_path / "scan.pdf"
+        src.write_bytes(b"pdf")
+        created = mgr.create_reflow_tasks([src], tmp_path / "out", allowed_roots=[tmp_path / "elsewhere"])
+        assert created[0]["status"] == "failed"
+        assert "不在监听目录内" in created[0]["error"]
+
+    def test_create_reflow_tasks_requires_engine(self, tmp_path):
+        from webapp.tasks import K2NotInstalledError
+        mgr = self._make_manager(tmp_path, k2=None)
+        src = tmp_path / "scan.pdf"
+        src.write_bytes(b"pdf")
+        with pytest.raises(K2NotInstalledError):
+            mgr.create_reflow_tasks([src], tmp_path / "out")
+
+    def test_run_reflow_task_uses_reflow_pdf(self, tmp_path, monkeypatch):
+        mgr = self._make_manager(tmp_path, k2="k2")
+        src = tmp_path / "scan.pdf"
+        src.write_bytes(b"pdf")
+        created = mgr.create_reflow_tasks([src], tmp_path / "out")
+        monkeypatch.setattr(tasks_mod.ec, "reflow_pdf", lambda engine, s, d, on_progress=None, cancel_check=None: (ec.STATUS_OK, "ok"))
+        mgr._run_task(created[0]["id"])
+        snap = mgr.snapshot()[1]
+        assert snap[0]["status"] == "done"
+
+    def test_run_task_reroute_before_overwrite(self, tmp_path, monkeypatch):
+        # 回归：扫描版 pdf→pdf 且 overwrite 且输出目录==源目录时，
+        # 必须先改道 reflow（输出 _k2opt.pdf）再做 overwrite 删除，源文件不得被删。
+        mgr = self._make_manager(tmp_path, k2="k2")
+        src = tmp_path / "scan.pdf"
+        src.write_bytes(b"pdf")
+        task = {
+            "id": "reroute-regression",
+            "upload_id": None,
+            "name": src.name,
+            "src_path": str(src),
+            "kind": "convert",
+            "format_in": "pdf",
+            "format_out": "pdf",
+            "status": "queued",
+            "progress": 0,
+            "message": "",
+            "error": None,
+            "error_detail": None,
+            # 初始 output_path 与源文件同路径（触发 overwrite 删除风险）
+            "output_path": str(tmp_path / (src.stem + ".pdf")),
+            "output_dir": str(tmp_path),
+            "overwrite": True,
+            "preset": "default",
+            "created_at": 0.0,
+            "finished_at": None,
+            "warning": None,
+        }
+        mgr.tasks[task["id"]] = task
+        mgr.task_order.append(task["id"])
+        monkeypatch.setattr(tasks_mod.ec, "pdf_has_text_layer", lambda p: False)
+        monkeypatch.setattr(
+            tasks_mod.ec, "reflow_pdf",
+            lambda engine, s, d, on_progress=None, cancel_check=None: (ec.STATUS_OK, "ok"),
+        )
+        mgr._run_task(task["id"])
+        snap = mgr.snapshot()[1]
+        assert src.exists(), "源文件在 overwrite+reroute 场景下被误删"
+        assert snap[0]["kind"] == "reflow"
+        assert snap[0]["output_path"].endswith("scan_k2opt.pdf")
+        assert snap[0]["status"] == "done"
+
+
+class TestConvertLog:
+    def test_append_log_creates_file(self, tmp_path):
+        from webapp import convertlog
+        convertlog.append_log(tmp_path, "line1")
+        log = tmp_path / "logs" / "conversion.log"
+        assert log.exists()
+        assert log.read_text(encoding="utf-8").startswith("line1")
+
+    def test_append_log_rotates_on_oversize(self, tmp_path):
+        from webapp import convertlog
+        big = "x" * (convertlog.LOG_MAX_BYTES + 10)
+        convertlog.append_log(tmp_path, big)
+        convertlog.append_log(tmp_path, "after")
+        rotated = tmp_path / "logs" / "conversion.log.1"
+        assert rotated.exists()
+        current = tmp_path / "logs" / "conversion.log"
+        assert current.read_text(encoding="utf-8") == "after\n"
+
+    def test_task_finish_writes_log(self, tmp_path):
+        mgr = tasks_mod.TaskManager(tmp_path / "uploads", engine_resolver=lambda: "e", base_dir=tmp_path)
+        rec = mgr.store_upload("a.pdf", data=b"x" * 2048)
+        created = mgr.create_tasks([rec["id"]], "epub", tmp_path / "out")
+        tid = created[0]["id"]
+        mgr._run_task(tid)
+        log = tmp_path / "logs" / "conversion.log"
+        assert log.exists()
+        assert "a.pdf" in log.read_text(encoding="utf-8")
 
 
 # ── 转换预设（服务层）──

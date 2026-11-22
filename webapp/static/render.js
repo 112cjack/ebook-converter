@@ -28,6 +28,23 @@ window.Shudu = window.Shudu || {};
     }
   }
 
+  function renderK2Status() {
+    S.api("/api/status").then(function (body) {
+      var badge = S.$("x-k2status");
+      S.state.status = body;
+      var k2 = body.k2pdfopt || {};
+      badge.textContent = "";
+      badge.textContent = k2.installed ? "k2pdfopt 已就绪" : "k2pdfopt 未检测到";
+      badge.title = k2.path || k2.error || "";
+      if (!k2.installed) {
+        var link = S.el("button", "x-linkbtn", "下载");
+        link.type = "button";
+        link.addEventListener("click", function () { window.open("https://willus.com/k2pdfopt/download/", "_blank"); });
+        badge.appendChild(link);
+      }
+    }).catch(function () {});
+  }
+
   // ── 渲染：格式按钮与支持说明 ──
 
   function renderFormatButtons() {
@@ -105,6 +122,29 @@ window.Shudu = window.Shudu || {};
       var flag = S.el("span", "x-flagwarn", "扫描版");
       flag.title = "疑似扫描版 PDF（无文字层），转成文本格式可能内容缺失";
       nameRow.appendChild(flag);
+      if (!upload.removed && String(upload.format).toLowerCase() === "pdf" && upload.stored_path) {
+        var reflowBtn = S.el("button", "x-btn x-btnsm", "重排");
+        reflowBtn.type = "button";
+        reflowBtn.addEventListener("click", async function () {
+          reflowBtn.disabled = true;
+          try {
+            var installed = S.state.status && S.state.status.k2pdfopt && S.state.status.k2pdfopt.installed;
+            if (!installed) {
+              S.toast("未找到 k2pdfopt，请先下载并在设置中指定路径");
+              window.open("https://willus.com/k2pdfopt/download/", "_blank");
+              return;
+            }
+            var result = await S.api("/api/reflow", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ paths: [upload.stored_path] }),
+            });
+            S.toast(result.tasks ? "已加入重排队列（" + result.tasks.length + " 个）" : "已加入重排队列", "ok");
+            S.refreshTasks();
+          } catch (err) { if (!err.network) S.toast(err.message, "warn"); }
+          finally { reflowBtn.disabled = false; }
+        });
+        nameRow.appendChild(reflowBtn);
+      }
     }
     if (upload.truncated) {
       var trunc = S.el("span", "x-flagwarn", "文件名过长已截断");
@@ -129,8 +169,9 @@ window.Shudu = window.Shudu || {};
 
   function renderStatus(upload, task) {
     var st = S.el("div", "x-status");
+    var reflow = task && task.kind === "reflow";
     if (!task || task.status === "queued") {
-      st.appendChild(S.el("span", "x-badge", task ? task.status_label : "等待"));
+      st.appendChild(S.el("span", "x-badge", task ? (reflow ? "排队重排" : task.status_label) : "等待"));
     } else if (task.status === "converting") {
       var prow = S.el("div", "x-prow");
       var bar = S.el("div", "x-pbar");
@@ -138,8 +179,8 @@ window.Shudu = window.Shudu || {};
       fill.style.width = task.progress > 0 ? task.progress + "%" : "";
       bar.appendChild(fill);
       prow.appendChild(bar);
-      prow.appendChild(S.el("span", "x-ptext",
-        task.progress > 0 ? task.progress + "%" : "…"));
+      prow.appendChild(S.el("span", "x-ptext", reflow ? "重排中" :
+        (task.progress > 0 ? task.progress + "%" : "…")));
       st.appendChild(prow);
     } else if (task.status === "done") {
       var stamp = S.el("span", "x-stamp");
@@ -147,7 +188,7 @@ window.Shudu = window.Shudu || {};
       st.appendChild(stamp);
       var wrap = S.el("div");
       wrap.style.minWidth = "0";
-      wrap.appendChild(S.el("div", "x-done", "已完成"));
+      wrap.appendChild(S.el("div", "x-done", reflow ? "已重排" : "已完成"));
       var outName = task.output_path ? task.output_path.split(/[\\/]/).pop() : "";
       wrap.appendChild(S.el("div", "x-out", outName));
       st.appendChild(wrap);
@@ -165,7 +206,7 @@ window.Shudu = window.Shudu || {};
       var fw = S.el("div", "x-failwrap");
       var f1 = S.el("span", "x-fail");
       f1.appendChild(S.icon("alert-circle"));
-      f1.appendChild(document.createTextNode("转换失败"));
+      f1.appendChild(document.createTextNode(reflow ? "重排失败" : "转换失败"));
       fw.appendChild(f1);
       fw.appendChild(S.el("span", "x-reason", task.error || "转换失败"));
       if (task.error_detail) {
@@ -202,14 +243,14 @@ window.Shudu = window.Shudu || {};
       });
       acts.appendChild(openf);
     }
-    if (task && task.status === "failed") {
+    if (task && task.status === "failed" && task.kind !== "reflow") {
       var retry = S.el("button", "x-mini", "重试");
       retry.type = "button";
       retry.insertBefore(S.icon("rotate-ccw"), retry.firstChild);
       retry.addEventListener("click", function () { S.retryTask(upload.id, task.format_out, false); });
       acts.appendChild(retry);
     }
-    if (task && (task.status === "done" || task.status === "skipped" || task.status === "cancelled")) {
+    if (task && task.kind !== "reflow" && (task.status === "done" || task.status === "skipped" || task.status === "cancelled")) {
       var re = S.el("button", "x-mini", task.status === "done" ? "重新转换" : "重新转换");
       re.type = "button";
       re.title = "覆盖旧输出并重新转换";
@@ -283,6 +324,8 @@ window.Shudu = window.Shudu || {};
 
   // ── 对外导出 ──
   S.renderEngineBadge = renderEngineBadge;
+  S.renderK2Status = renderK2Status;
+  renderK2Status();
   S.renderFormatButtons = renderFormatButtons;
   S.renderAcceptHint = renderAcceptHint;
   S.renderList = renderList;

@@ -19,6 +19,7 @@ MAX_UPLOAD_LIMIT_MB = 4096
 DEFAULTS = {
     "output_dir": "",
     "engine_path": "",
+    "k2pdfopt_path": "",
     "upload_limit_mb": DEFAULT_UPLOAD_LIMIT_MB,
     # 文件夹监听（F8）：每条规则要求某文件夹内文件全部为某格式
     "watch_rules": [],
@@ -58,6 +59,7 @@ def migrate_watch(data):
                 "folder": str(data["watch_folder"]).strip(),
                 "format": str(data.get("watch_format") or "epub").strip().lower(),
                 "auto_convert": False,
+                "recursive": False,
             })
         data["watch_rules"] = rules
     return data

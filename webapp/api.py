@@ -83,6 +83,8 @@ def _engine_version(engine):
 
 
 def public_upload(record):
+    manager = _manager()
+    stored_path = manager.upload_path(record)
     return {
         "id": record["id"],
         "name": record["name"],
@@ -91,11 +93,12 @@ def public_upload(record):
         "removed": record["removed"],
         "truncated": record.get("truncated", False),
         "scanned_pdf": record.get("scanned_pdf", False),
+        "stored_path": str(stored_path.resolve()),
     }
 
 
 def public_task(task):
-    return {
+    result = {
         "id": task["id"],
         "upload_id": task["upload_id"],
         "name": task["name"],
@@ -112,12 +115,16 @@ def public_task(task):
         "created_at": task["created_at"],
         "finished_at": task["finished_at"],
     }
+    if "kind" in task:
+        result["kind"] = task["kind"]
+    return result
 
 
 def public_settings(data):
     return {
         "output_dir": data.get("output_dir", ""),
         "engine_path": data.get("engine_path", ""),
+        "k2pdfopt_path": data.get("k2pdfopt_path", ""),
         "upload_limit_mb": data.get("upload_limit_mb", settings_mod.DEFAULT_UPLOAD_LIMIT_MB),
     }
 
@@ -129,12 +136,20 @@ def get_status():
     return jsonify({
         "app": "书渡",
         "engine": engine_state(),
+        "k2pdfopt": _k2_state(),
         "output_formats": list(ec.OUTPUT_FORMATS),
         "conversion_presets": list(ec.CONVERSION_PRESETS.keys()),
         "input_extensions": sorted(ec.INPUT_EXTENSIONS),
         "settings": public_settings(data),
         "frozen": bool(getattr(sys, "frozen", False)),
     })
+
+
+def _k2_state():
+    base = current_app.extensions["base_dir"]
+    manual = _settings_data().get("k2pdfopt_path") or None
+    path = ec.resolve_k2pdfopt(base_dir=base, manual_path=manual)
+    return {"installed": path is not None, "path": str(path) if path else None}
 
 
 @bp.post("/api/upload")
@@ -201,6 +216,40 @@ def convert():
     if not created:
         return jsonify({"error": "所选文件不存在或已移除"}), 400
     return jsonify({"tasks": [public_task(t) for t in created]}), 201
+
+
+@bp.post("/api/reflow")
+def api_reflow():
+    data = request.get_json(silent=True) or {}
+    paths = data.get("paths")
+    if not isinstance(paths, list) or not paths:
+        return jsonify({"error": "paths 不能为空"}), 400
+    cleaned = []
+    for raw in paths:
+        try:
+            path = Path(raw)
+        except TypeError:
+            return jsonify({"error": f"仅支持绝对路径的 PDF：{raw}"}), 400
+        if not path.is_absolute() or path.suffix.lower() != ".pdf" or not path.is_file():
+            return jsonify({"error": f"仅支持存在的绝对路径 PDF：{raw}"}), 400
+        cleaned.append(path)
+    base = current_app.extensions["base_dir"]
+    raw_dir = str(data.get("output_dir") or _settings_data().get("output_dir") or "").strip()
+    out_dir = Path(raw_dir) if raw_dir else Path(base) / "converted"
+    if not out_dir.is_absolute():
+        return jsonify({"error": "输出目录必须是绝对路径"}), 400
+    manager = _manager()
+    watcher = _watcher()
+    allowed_roots = [manager.upload_dir, *manager.registered_dirs]
+    allowed_roots.extend(rule["folder"] for rule in watcher.snapshot()["rules"])
+    if any(not tasks_mod.path_under_roots(path, allowed_roots) for path in cleaned):
+        return jsonify({"error": "源文件不在允许的上传目录或监听目录内"}), 400
+    try:
+        created = manager.create_reflow_tasks(cleaned, out_dir, allowed_roots=allowed_roots)
+    except tasks_mod.K2NotInstalledError as exc:
+        return jsonify({"error": str(exc), "k2pdfopt": _k2_state()}), 409
+    manager.registered_dirs.add(str(out_dir.resolve()))
+    return jsonify({"tasks": [public_task(task) for task in created]}), 201
 
 
 @bp.get("/api/tasks")
@@ -283,7 +332,8 @@ def post_watch():
             return jsonify({"error": f"监听文件夹重复：{folder}"}), 400
         seen.add(key)
         rules.append({"id": len(rules) + 1, "folder": folder, "format": fmt,
-                      "auto_convert": bool(item.get("auto_convert"))})
+                      "auto_convert": bool(item.get("auto_convert")),
+                      "recursive": item.get("recursive") is True})
 
     if "interval" in body:
         try:
@@ -420,50 +470,42 @@ def browse():
 
 @bp.post("/api/watch-convert")
 def watch_convert():
-    """把监听发现的违规文件（可转换档）按各自规则的期望格式创建转换任务。
-
-    文件被复制进上传目录后走与手动上传完全相同的链路——监听文件夹中的
-    源文件保持原样（源文件永不删除约定）。
-    """
+    """按监听规则将违规源路径直接提交为转换任务，不复制进上传目录。"""
     body = request.get_json(silent=True) or {}
-    requested = body.get("paths") or []
-    snap = _watcher().snapshot()
-    convertible = {v["path"]: v for v in snap.get("violations", []) if v["kind"] == "wrong_format"}
-    valid = [p for p in requested if p in convertible]
-    if not valid:
-        return jsonify({"error": "所选文件不在当前可转换的违规列表中"}), 400
-
-    manager = _manager()
-    if manager.resolve_engine() is None:
-        return jsonify({"error": "未检测到 Calibre，请先安装引擎", "engine": engine_state()}), 409
-
+    requested = body.get("paths")
+    if not isinstance(requested, list) or not requested:
+        return jsonify({"error": "paths 不能为空"}), 400
+    snap = _watcher().scan_once()
+    known = {}
+    for violation in snap.get("violations", []):
+        if violation.get("kind") == "wrong_format":
+            known[Path(violation["path"]).resolve()] = violation.get("rule_format")
+    grouped = {}
+    for raw in requested:
+        try:
+            path = Path(raw).resolve()
+        except (TypeError, OSError):
+            return jsonify({"error": f"无效路径：{raw}"}), 400
+        if path not in known:
+            return jsonify({"error": f"仅支持一键转换监听到的不符文件：{raw}"}), 400
+        grouped.setdefault(known[path], []).append(path)
     data = _settings_data()
     raw_dir = str(body.get("output_dir") or data.get("output_dir") or "").strip()
-    if not raw_dir:
-        raw_dir = str(Path(current_app.extensions["base_dir"]) / "converted")
-    out_dir = Path(raw_dir)
+    out_dir = Path(raw_dir) if raw_dir else Path(current_app.extensions["base_dir"]) / "converted"
     if not out_dir.is_absolute():
         return jsonify({"error": "输出目录必须是绝对路径"}), 400
-
-    rejected = []
-    ids_by_format = {}
-    for item in valid:
-        try:
-            content = Path(item).read_bytes()
-        except OSError:
-            rejected.append({"name": Path(item).name, "reason": "文件暂时不可读"})
-            continue
-        record = manager.store_upload(Path(item).name, content)
-        fmt = convertible[item]["rule_format"]
-        ids_by_format.setdefault(fmt, []).append(record["id"])
-    if not ids_by_format:
-        return jsonify({"error": "没有可转换的文件", "rejected": rejected}), 400
-    all_tasks = []
-    for fmt, ids in ids_by_format.items():
-        created = manager.create_tasks(ids, fmt, out_dir)
-        all_tasks.extend(public_task(t) for t in created)
-    log.info("监听一键转换：%d 个违规文件（%d 种目标格式）", len(all_tasks), len(ids_by_format))
-    return jsonify({"tasks": all_tasks, "rejected": rejected}), 201
+    manager = _manager()
+    roots = [Path(rule["folder"]) for rule in _watcher().snapshot().get("rules", [])]
+    created = []
+    try:
+        for fmt, paths in grouped.items():
+            created.extend(manager.create_path_tasks(paths, fmt, out_dir, allowed_roots=roots))
+    except ec.EngineNotFoundError:
+        return jsonify({"error": "未找到 Calibre 转换引擎", "engine": engine_state()}), 409
+    if not created:
+        return jsonify({"error": "所选文件未创建任何转换任务（文件可能已不存在）"}), 400
+    manager.registered_dirs.add(str(out_dir.resolve()))
+    return jsonify({"tasks": [public_task(task) for task in created]}), 201
 
 
 @bp.post("/api/remove")
@@ -556,6 +598,12 @@ def post_settings():
             return jsonify({"error": "指定的引擎文件不存在，请确认路径"}), 400
         data["engine_path"] = value
 
+    if "k2pdfopt_path" in body:
+        value = str(body["k2pdfopt_path"] or "").strip()
+        if value and (not Path(value).is_absolute() or not Path(value).is_file()):
+            return jsonify({"error": "必须指向存在的 k2pdfopt 可执行文件"}), 400
+        data["k2pdfopt_path"] = value
+
     if "upload_limit_mb" in body:
         try:
             limit = int(body["upload_limit_mb"])
@@ -577,6 +625,7 @@ def post_settings():
     manager = _manager()
     if data["output_dir"]:
         manager.registered_dirs.add(str(Path(data["output_dir"]).resolve()))
+    _watcher()._skip_roots = [str(Path(data["output_dir"]).resolve())] if data["output_dir"] else []
     log.info("设置已保存：输出目录=%r 引擎路径=%r 上传上限=%dMB",
              data["output_dir"], data["engine_path"], data["upload_limit_mb"])
     return jsonify({**public_settings(data), "engine": engine_state()})

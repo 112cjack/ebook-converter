@@ -593,3 +593,174 @@ class TestResolveEngine:
     def test_find_engine_still_delegates(self, monkeypatch, tmp_path):
         monkeypatch.setattr(ec.shutil, "which", lambda name: str(tmp_path / "ebook-convert"))
         assert ec.find_engine() == tmp_path / "ebook-convert"
+
+
+class TestK2pdfoptResolve:
+    def test_find_k2pdfopt_nested_portable(self, tmp_path):
+        nested = tmp_path / "engines" / "k2pdfopt"
+        nested.mkdir(parents=True)
+        exe = nested / "k2pdfopt.exe"
+        exe.write_bytes(b"x")
+        assert ec.find_k2pdfopt(tmp_path) == exe
+
+    def test_find_k2pdfopt_flat_portable(self, tmp_path):
+        flat = tmp_path / "engines"
+        flat.mkdir(parents=True)
+        exe = flat / "k2pdfopt.exe"
+        exe.write_bytes(b"x")
+        assert ec.find_k2pdfopt(tmp_path) == exe
+
+    def test_find_k2pdfopt_missing(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(ec.shutil, "which", lambda name: None)
+        assert ec.find_k2pdfopt(tmp_path) is None
+
+    def test_resolve_k2pdfopt_manual_wins(self, tmp_path, monkeypatch):
+        path_hit = tmp_path / "path-k2pdfopt.exe"
+        path_hit.write_bytes(b"x")
+        monkeypatch.setattr(ec.shutil, "which", lambda name: str(path_hit))
+        manual = tmp_path / "my-k2pdfopt.exe"
+        manual.write_bytes(b"x")
+        assert ec.resolve_k2pdfopt(base_dir=tmp_path, manual_path=str(manual)) == manual
+
+    def test_resolve_k2pdfopt_portable_wins_over_manual(self, tmp_path, monkeypatch):
+        portable = tmp_path / "engines" / "k2pdfopt"
+        portable.mkdir(parents=True)
+        exe = portable / "k2pdfopt.exe"
+        exe.write_bytes(b"x")
+        manual = tmp_path / "my-k2pdfopt.exe"
+        manual.write_bytes(b"x")
+        path_hit = tmp_path / "path-k2pdfopt.exe"
+        path_hit.write_bytes(b"x")
+        monkeypatch.setattr(ec.shutil, "which", lambda name: str(path_hit))
+        assert ec.resolve_k2pdfopt(base_dir=tmp_path, manual_path=str(manual)) == exe
+
+    def test_resolve_k2pdfopt_manual_not_file_falls_back(self, tmp_path, monkeypatch):
+        ghost = tmp_path / "ghost.exe"
+        path_hit = tmp_path / "path-k2pdfopt.exe"
+        path_hit.write_bytes(b"x")
+        monkeypatch.setattr(ec.shutil, "which", lambda name: str(path_hit))
+        assert ec.resolve_k2pdfopt(base_dir=tmp_path, manual_path=str(ghost)) == path_hit
+
+    def test_resolve_k2pdfopt_default_base_is_cwd(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(ec.shutil, "which", lambda name: None)
+        assert ec.resolve_k2pdfopt() is None
+
+
+class TestReflowPdf:
+    def _fake_engine(self, tmp_path):
+        engine = tmp_path / "fake-k2pdfopt.exe"
+        engine.write_bytes(b"stub")
+        return engine
+
+    def _fake_proc(self, cmd, tmp, returncode=0):
+        """带 communicate/wait/kill 的假进程，供无回调路径使用。"""
+
+        class FakeProc:
+            def __init__(self):
+                self.args = cmd
+                self.returncode = None
+                self.stdout = io.StringIO("")
+                self.stderr = io.StringIO("")
+
+            def communicate(self, timeout=None):
+                self.returncode = returncode
+                return ("", "")
+
+            def wait(self, timeout=None):
+                if self.returncode is None:
+                    self.communicate()
+                return self.returncode
+
+            def kill(self):
+                self.returncode = 1
+
+        return FakeProc()
+
+    def test_reflow_success(self, tmp_path, monkeypatch):
+        engine = self._fake_engine(tmp_path)
+        src = tmp_path / "book.pdf"
+        src.write_bytes(b"scan" * 300)
+        dst = tmp_path / "book_k2opt.pdf"
+
+        def fake_popen(cmd, **kwargs):
+            out = dst.with_suffix(".partial")
+            out.write_bytes(b"reflowed" * 100)
+            return self._fake_proc(cmd, tmp_path)
+
+        monkeypatch.setattr(ec.subprocess, "Popen", fake_popen)
+        status, msg = ec.reflow_pdf(engine, src, dst)
+        assert status == ec.STATUS_OK
+        assert dst.exists()
+        assert not dst.with_suffix(".partial").exists()
+
+    def test_reflow_nonzero_exit_fails(self, tmp_path, monkeypatch):
+        engine = self._fake_engine(tmp_path)
+        src = tmp_path / "book.pdf"
+        src.write_bytes(b"scan" * 300)
+        dst = tmp_path / "book_k2opt.pdf"
+
+        def fake_popen(cmd, **kwargs):
+            return self._fake_proc(cmd, tmp_path, returncode=1)
+
+        monkeypatch.setattr(ec.subprocess, "Popen", fake_popen)
+        status, msg = ec.reflow_pdf(engine, src, dst)
+        assert status == ec.STATUS_FAILED
+        assert not dst.exists()
+
+    def test_reflow_oversize_guard(self, tmp_path, monkeypatch):
+        engine = self._fake_engine(tmp_path)
+        src = tmp_path / "book.pdf"
+        src.write_bytes(b"s" * 1000)
+        dst = tmp_path / "book_k2opt.pdf"
+
+        def fake_popen(cmd, **kwargs):
+            out = dst.with_suffix(".partial")
+            out.write_bytes(b"x" * 3000)
+            return self._fake_proc(cmd, tmp_path)
+
+        monkeypatch.setattr(ec.subprocess, "Popen", fake_popen)
+        monkeypatch.setattr(ec, "REFLOW_MAX_OVERSIZE_FACTOR", 2)
+        monkeypatch.setattr(ec, "REFLOW_OVERSIZE_FLOOR_BYTES", 2000)
+        status, msg = ec.reflow_pdf(engine, src, dst)
+        assert status == ec.STATUS_FAILED
+        assert "体积异常" in msg
+        assert not dst.exists()
+
+    def test_reflow_cancel_without_progress_uses_drain_branch(self, tmp_path, monkeypatch):
+        """cancel_check 有而 on_progress 无时：走排空+轮询分支，可取消并清理 .partial。"""
+        engine = self._fake_engine(tmp_path)
+        src = tmp_path / "book.pdf"
+        src.write_bytes(b"scan" * 300)
+        dst = tmp_path / "book_k2opt.pdf"
+
+        class FakeProc:
+            def __init__(self, cmd):
+                self.args = cmd
+                self.returncode = None
+                self.stdout = io.StringIO("50%\n")
+                self.stderr = io.StringIO("")
+
+            def wait(self, timeout=None):
+                raise subprocess.TimeoutExpired(cmd=self.args, timeout=timeout)
+
+            def kill(self):
+                self.returncode = 1
+
+            def communicate(self, timeout=None):
+                return ("", "")
+
+        monkeypatch.setattr(
+            ec.subprocess, "Popen", lambda cmd, **kwargs: FakeProc(cmd)
+        )
+
+        status, msg = ec.reflow_pdf(
+            engine, src, dst, on_progress=None, cancel_check=lambda: True
+        )
+        assert status == ec.STATUS_FAILED
+        assert msg == "已取消"
+        assert not dst.exists()
+        assert not dst.with_suffix(".partial").exists()
+
+    def test_scanned_pdf_warning_copy_updated(self):
+        assert "后续版本将内置" not in ec.SCANNED_PDF_WARNING
