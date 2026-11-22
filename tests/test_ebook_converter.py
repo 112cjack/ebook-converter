@@ -593,3 +593,37 @@ class TestResolveEngine:
     def test_find_engine_still_delegates(self, monkeypatch, tmp_path):
         monkeypatch.setattr(ec.shutil, "which", lambda name: str(tmp_path / "ebook-convert"))
         assert ec.find_engine() == tmp_path / "ebook-convert"
+
+
+class TestK2pdfoptResolve:
+    def test_find_k2pdfopt_nested_portable(self, tmp_path):
+        nested = tmp_path / "engines" / "k2pdfopt"
+        nested.mkdir(parents=True)
+        exe = nested / "k2pdfopt.exe"
+        exe.write_bytes(b"x")
+        assert ec.find_k2pdfopt(tmp_path) == exe
+
+    def test_find_k2pdfopt_flat_portable(self, tmp_path):
+        flat = tmp_path / "engines"
+        flat.mkdir(parents=True)
+        exe = flat / "k2pdfopt.exe"
+        exe.write_bytes(b"x")
+        assert ec.find_k2pdfopt(tmp_path) == exe
+
+    def test_find_k2pdfopt_missing(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(ec.shutil, "which", lambda name: None)
+        assert ec.find_k2pdfopt(tmp_path) is None
+
+    def test_resolve_k2pdfopt_manual_wins(self, tmp_path):
+        manual = tmp_path / "my-k2pdfopt.exe"
+        manual.write_bytes(b"x")
+        assert ec.resolve_k2pdfopt(base_dir=tmp_path, manual_path=str(manual)) == manual
+
+    def test_resolve_k2pdfopt_manual_not_file_falls_back(self, tmp_path):
+        ghost = tmp_path / "ghost.exe"
+        assert ec.resolve_k2pdfopt(base_dir=tmp_path, manual_path=str(ghost)) is None
+
+    def test_resolve_k2pdfopt_default_base_is_cwd(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(ec.shutil, "which", lambda name: None)
+        assert ec.resolve_k2pdfopt() is None

@@ -85,6 +85,31 @@ def find_portable_engine(base):
     return None
 
 
+K2PDFOPT_EXE = "k2pdfopt.exe"
+
+
+def find_k2pdfopt(base: Path) -> Path | None:
+    """在 base 下探测 k2pdfopt：engines/k2pdfopt/ 子目录或 engines/ 直下，再退 PATH。"""
+    nested = base / "engines" / "k2pdfopt" / K2PDFOPT_EXE
+    if nested.is_file():
+        return nested
+    flat = base / "engines" / K2PDFOPT_EXE
+    if flat.is_file():
+        return flat
+    which = shutil.which("k2pdfopt")
+    return Path(which) if which else None
+
+
+def resolve_k2pdfopt(base_dir=None, manual_path=None) -> Path | None:
+    """k2pdfopt 探测顺序：便携目录 → 手动路径 → base_dir 下探测。返回 None 表示未安装。"""
+    if manual_path:
+        manual = Path(manual_path)
+        if manual.is_file():
+            return manual
+    base = Path(base_dir) if base_dir else Path.cwd()
+    return find_k2pdfopt(base)
+
+
 def resolve_engine(base_dir=None, manual_path=None):
     """统一引擎探测：便携版 → 手动路径 → PATH / 常见安装位置。"""
     if base_dir is not None:
