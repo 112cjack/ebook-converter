@@ -172,7 +172,6 @@ window.Shudu = window.Shudu || {};
     S.api("/api/settings").then(function (body) {
       S.$("x-outdir").value = body.output_dir || "";
       S.$("x-calpath").value = body.engine_path || "";
-      S.$("x-k2path").value = body.k2pdfopt_path || "";
       S.$("x-limit").value = body.upload_limit_mb || 200;
       // 仅打包版（exe）显示桌面快捷方式入口；脚本版用 start.bat
       S.$("x-mkshortcut").hidden = !S.state.frozen;
@@ -189,7 +188,6 @@ window.Shudu = window.Shudu || {};
       body: JSON.stringify({
         output_dir: S.$("x-outdir").value.trim(),
         engine_path: S.$("x-calpath").value.trim(),
-        k2pdfopt_path: S.$("x-k2path").value.trim(),
         upload_limit_mb: parseInt(S.$("x-limit").value, 10),
       }),
     }).then(function () {
@@ -200,7 +198,6 @@ window.Shudu = window.Shudu || {};
       });
     }).then(function () {
       S.$("x-setdlg").close();
-      return S.loadStatus().then(S.renderK2Status);
     }).catch(function (err) {
       if (!err.network) S.toast(err.message, "warn");
     });

@@ -41,10 +41,6 @@ STATUS_LABEL = {
 FRIENDLY_ERROR = "文件可能已损坏或受版权保护（DRM），暂不支持转换"
 
 
-class K2NotInstalledError(Exception):
-    """k2pdfopt 未安装时由 create_reflow_tasks 抛出。"""
-
-
 # 主名截断阈值：保证 tmp 路径 + 输出路径不超出 Windows MAX_PATH（260 字符）
 MAX_FILENAME_STEM = 80
 
@@ -84,7 +80,7 @@ def path_under_roots(path, roots):
 class TaskManager:
     """上传记录、转换任务与串行 worker 的唯一持有者。"""
 
-    def __init__(self, upload_dir, engine_resolver=None, k2_resolver=None, base_dir=None):
+    def __init__(self, upload_dir, engine_resolver=None, base_dir=None):
         self.upload_dir = Path(upload_dir)
         self._base_dir = Path(base_dir) if base_dir else self.upload_dir.parent
         self.uploads = {}       # upload_id -> 上传记录
@@ -98,7 +94,6 @@ class TaskManager:
         self._cancel_requests = set()  # 请求取消的任务 id（worker 通过 cancel_check 轮询）
         self._lock = threading.Lock()
         self.resolve_engine = engine_resolver or (lambda: ec.find_engine())
-        self.k2_resolver = k2_resolver or (lambda: None)
         worker = threading.Thread(target=self._work_loop, daemon=True, name="convert-worker")
         worker.start()
         self._worker = worker
@@ -309,37 +304,6 @@ class TaskManager:
             log.info("按路径创建 %d 个转换任务（目标 %s）", len(created), target_format)
         return created
 
-    def create_reflow_tasks(self, paths, output_dir, allowed_roots=None):
-        """为扫描版 PDF 建 k2pdfopt 重排任务（kind=reflow，产物 <stem>_k2opt.pdf）。"""
-        if self.k2_resolver() is None:
-            raise K2NotInstalledError("未找到 k2pdfopt，无法重排扫描版 PDF")
-        created = []
-        out_dir = Path(output_dir)
-        for raw in paths:
-            src = Path(raw)
-            now = time.time()
-            outside = bool(allowed_roots) and not path_under_roots(src, allowed_roots)
-            stem = safe_filename(src.stem)[0]
-            task = {
-                "id": uuid.uuid4().hex[:12], "upload_id": None, "name": src.name,
-                "src_path": str(src.resolve()) if src.exists() else (str(src) if outside else str(src.resolve())),
-                "kind": "reflow", "format_in": "pdf", "format_out": "pdf",
-                "status": FAILED if outside else QUEUED, "progress": 0,
-                "message": None, "error": "源文件不在监听目录内" if outside else None,
-                "error_detail": "源文件不在监听目录内" if outside else None,
-                "output_path": None if outside else str(out_dir / f"{stem}_k2opt.pdf"),
-                "output_dir": str(out_dir), "overwrite": False, "preset": "default",
-                "created_at": now, "started_at": None, "finished_at": now if outside else None,
-                "warning": None,
-            }
-            with self._lock:
-                self.tasks[task["id"]] = task
-                self.task_order.append(task["id"])
-                if not outside:
-                    self._queue.put(task["id"])
-            created.append(task)
-        return created
-
     def request_cancel(self, task_id):
         """请求取消一个转换中的任务；成功返回 True。"""
         with self._lock:
@@ -366,22 +330,8 @@ class TaskManager:
         task = self.tasks.get(task_id)
         if task is None or task["status"] != QUEUED:
             return
-        if task.get("kind") == "reflow":
-            self._run_reflow_task(task_id, task)
-            return
         task["status"] = CONVERTING
         task["started_at"] = time.time()
-
-        # 扫描版 PDF → PDF：先改道重排，再做重名判定与覆盖清理，
-        # 保证改道前的输出名（可能与源文件同路径）永不被删除。
-        rerouted = False
-        if (task["format_in"] == "pdf" and task["format_out"] == "pdf"
-                and ec.pdf_has_text_layer(task["src_path"]) is False):
-            task["kind"] = "reflow"
-            task["output_path"] = str(Path(task["output_dir"]) /
-                                      f"{safe_filename(Path(task['src_path']).stem)[0]}_k2opt.pdf")
-            task["warning"] = ec.SCANNED_PDF_WARNING
-            rerouted = True
 
         dst = Path(task["output_path"])
         prior = self._seen_dst.get(dst)
@@ -389,14 +339,11 @@ class TaskManager:
             self._finish(task_id, SKIPPED, message=f"输出与 {prior} 重名")
             return
         self._seen_dst[dst] = task["name"]
-        if task.get("overwrite") and dst.exists() and not rerouted:
+        if task.get("overwrite") and dst.exists():
             dst.unlink(missing_ok=True)  # 覆盖重转：清掉旧输出再转
-        if rerouted:
-            self._run_reflow_task(task_id, task)
-            return
 
         warning = task.get("warning") or ""
-        if task["format_in"] == "pdf" and not rerouted:
+        if task["format_in"] == "pdf":
             if ec.pdf_has_text_layer(task["src_path"]) is False:
                 warning = ec.SCANNED_PDF_WARNING
 
@@ -439,37 +386,6 @@ class TaskManager:
                 error=FRIENDLY_ERROR if detail else message,
                 error_detail=detail,
             )
-
-    def _run_reflow_task(self, task_id, task):
-        task["status"] = CONVERTING
-        task["started_at"] = time.time()
-        engine = self.k2_resolver()
-        if engine is None:
-            self._finish(task_id, FAILED, "", error="k2pdfopt 未安装", error_detail="k2pdfopt 未安装")
-            return
-
-        def on_progress(pct):
-            with self._lock:
-                task["progress"] = max(0, min(100, int(pct)))
-
-        cancel_check = lambda: task_id in self._cancel_requests
-        try:
-            status, message = ec.reflow_pdf(Path(engine), Path(task["src_path"]),
-                                            Path(task["output_path"]), on_progress, cancel_check)
-        except OSError as exc:
-            self._finish(task_id, FAILED, error=f"无法启动 k2pdfopt: {exc}")
-            return
-        if status == ec.STATUS_OK:
-            dst = Path(task["output_path"])
-            try:
-                self.registered_files.add(str(dst.resolve()))
-            except OSError:
-                self.registered_files.add(str(dst))
-            self._finish(task_id, DONE, message)
-        elif message == "已取消":
-            self._finish(task_id, CANCELLED, message=message)
-        else:
-            self._finish(task_id, FAILED, message, error=message, error_detail=message)
 
     @staticmethod
     def _engine_error_detail(message):

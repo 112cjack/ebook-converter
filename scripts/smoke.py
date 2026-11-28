@@ -43,8 +43,7 @@ def run_checks(base_url):
     checks = []
     status = fetch_json(base_url, "/api/status")
     checks.append(("接口 /api/status", bool(status.get("engine") is not None)))
-    k2pdfopt = status.get("k2pdfopt", {})
-    checks.append(("k2pdfopt 状态字段", "installed" in k2pdfopt and "path" in k2pdfopt))
+    checks.append(("k2pdfopt 字段已移除", "k2pdfopt" not in status))
     checks.append(("app 名称=书渡", status.get("app") == "书渡"))
     checks.append(("输出格式表", len(status.get("output_formats", [])) >= 10))
     checks.append(("转换预设表", status.get("conversion_presets") == ["default", "kindle", "eink"]))
@@ -54,7 +53,7 @@ def run_checks(base_url):
     checks.append(("监听接口", "rules" in watch and "violations" in watch))
     page = fetch_text(base_url, "/")
     checks.append(("页面标题书渡", "<title>书渡</title>" in page))
-    checks.append(("k2pdfopt 设置路径", 'id="x-k2path"' in page))
+    checks.append(("k2pdfopt 设置项已移除", 'id="x-k2path"' not in page))
     checks.append(("渡印 logo", "x-sealbg" in page))
     checks.append(("三主题按钮组", "x-themes" in page))
     checks.append(("监听卡与设置", 'id="x-watchcard"' in page and 'id="x-watchrules"' in page))
@@ -67,7 +66,7 @@ def run_checks(base_url):
         if name == "watch.js":
             checks.append(("监听递归选项", "recursive" in body))
         elif name == "render.js":
-            checks.append(("重排按钮", "重排" in body))
+            checks.append(("重排按钮已移除", "重排" not in body))
     checks.append(("本地安装入口", 'id="x-installlocal"' in page and 'id="x-installfile"' in page))
     return checks
 

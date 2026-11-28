@@ -72,11 +72,19 @@ class TestSettingsModule:
 
     def test_save_load_roundtrip(self, tmp_path):
         settings_mod.save({"output_dir": r"D:\Out", "engine_path": "x.exe",
-                           "upload_limit_mb": 50, "k2pdfopt_path": r"D:\Tools\k2pdfopt.exe"},
+                           "upload_limit_mb": 50},
                           base_dir=tmp_path)
         assert settings_mod.load(tmp_path)["output_dir"] == r"D:\Out"
         assert settings_mod.load(tmp_path)["upload_limit_mb"] == 50
-        assert settings_mod.load(tmp_path)["k2pdfopt_path"] == r"D:\Tools\k2pdfopt.exe"
+
+    def test_legacy_k2pdfopt_path_no_longer_read(self, tmp_path):
+        # V1.6 移除 k2pdfopt 通道：旧 settings.json 中的 k2pdfopt_path 不再读取，
+        # 保存时随 DEFAULTS 白名单自然消失。
+        settings_mod.save({"k2pdfopt_path": r"D:\Tools\k2pdfopt.exe"}, base_dir=tmp_path)
+        data = settings_mod.load(tmp_path)
+        assert "k2pdfopt_path" not in data
+        on_disk = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
+        assert "k2pdfopt_path" not in on_disk
 
     def test_corrupted_file_falls_back_to_defaults(self, tmp_path):
         (tmp_path / "settings.json").write_text("{bad json", encoding="utf-8")
@@ -487,15 +495,6 @@ class TestSettingsApi:
         assert resp.status_code == 400
         assert "不存在" in resp.get_json()["error"]
 
-    def test_k2pdfopt_path_roundtrip_and_validation(self, client, tmp_path):
-        tool = tmp_path / "k2pdfopt.exe"
-        tool.write_bytes(b"x")
-        resp = client.post("/api/settings", json={"k2pdfopt_path": str(tool)})
-        assert resp.status_code == 200
-        assert client.get("/api/settings").get_json()["k2pdfopt_path"] == str(tool)
-        assert client.post("/api/settings", json={"k2pdfopt_path": "relative"}).status_code == 400
-        assert client.post("/api/settings", json={"k2pdfopt_path": str(tmp_path)}).status_code == 400
-
     def test_output_dir_setting_refreshes_watcher_skip_roots(self, client, app_env, tmp_path):
         out = tmp_path / "new-output"
         assert client.post("/api/settings", json={"output_dir": str(out)}).status_code == 200
@@ -504,46 +503,6 @@ class TestSettingsApi:
         assert app_env.extensions["watcher"]._skip_roots == []
 
 
-class TestApiReflow:
-    def test_status_includes_k2pdfopt(self, client):
-        state = client.get("/api/status").get_json()["k2pdfopt"]
-        assert set(state) == {"installed", "path"}
-
-    def test_reflow_missing_engine_returns_409(self, client, app_env):
-        src = app_env.extensions["task_manager"].upload_dir / "source.pdf"
-        src.parent.mkdir(parents=True, exist_ok=True)
-        src.write_bytes(b"pdf")
-        app_env.extensions["task_manager"].k2_resolver = lambda: None
-        response = client.post("/api/reflow", json={"paths": [str(src)]})
-        assert response.status_code == 409
-        assert "k2pdfopt" in response.get_json()
-
-    def test_reflow_invalid_paths_return_400(self, client, tmp_path):
-        good = tmp_path / "good.pdf"
-        good.write_bytes(b"pdf")
-        missing = tmp_path / "missing.pdf"
-        for path in ("relative.pdf", str(tmp_path / "not.pdf"), str(missing)):
-            response = client.post("/api/reflow", json={"paths": [path]})
-            assert response.status_code == 400
-
-    def test_reflow_rejects_path_outside_allowed_roots(self, client, app_env, tmp_path):
-        src = tmp_path / "outside" / "source.pdf"
-        src.parent.mkdir()
-        src.write_bytes(b"pdf")
-        app_env.extensions["task_manager"].k2_resolver = lambda: "fake-k2"
-        response = client.post("/api/reflow", json={"paths": [str(src)]})
-        assert response.status_code == 400
-        assert "监听目录" in response.get_json()["error"]
-
-    def test_reflow_creates_reflow_tasks(self, client, app_env, tmp_path):
-        src = app_env.extensions["task_manager"].upload_dir / "source.pdf"
-        src.parent.mkdir(parents=True, exist_ok=True)
-        src.write_bytes(b"pdf")
-        mgr = app_env.extensions["task_manager"]
-        mgr.k2_resolver = lambda: "fake-k2"
-        response = client.post("/api/reflow", json={"paths": [str(src)], "output_dir": str(tmp_path / "out")})
-        assert response.status_code == 201
-        assert response.get_json()["tasks"][0]["kind"] == "reflow"
 
     def test_watch_accepts_recursive(self, client, tmp_path):
         response = client.post("/api/watch", json={"rules": [{
@@ -1361,92 +1320,6 @@ class TestAutoConvert:
         assert state["auto_converted"] == []
         assert client.get("/api/tasks").get_json()["tasks"] == []
 
-
-class TestReflowTasks:
-    def _make_manager(self, tmp_path, k2=None):
-        mgr = tasks_mod.TaskManager(tmp_path / "uploads", engine_resolver=lambda: "engine")
-        mgr.k2_resolver = (lambda: k2) if k2 else (lambda: None)
-        return mgr
-
-    def test_create_reflow_tasks_builds_k2opt_name(self, tmp_path):
-        mgr = self._make_manager(tmp_path, k2="k2")
-        src = tmp_path / "scan.pdf"
-        src.write_bytes(b"pdf")
-        created = mgr.create_reflow_tasks([src], tmp_path / "out")
-        assert len(created) == 1
-        task = created[0]
-        assert task["kind"] == "reflow"
-        assert Path(task["output_path"]).name == "scan_k2opt.pdf"
-        assert task["upload_id"] is None
-        assert task["src_path"] == str(src.resolve())
-
-    def test_create_reflow_tasks_rejects_outside_roots(self, tmp_path):
-        mgr = self._make_manager(tmp_path, k2="k2")
-        src = tmp_path / "scan.pdf"
-        src.write_bytes(b"pdf")
-        created = mgr.create_reflow_tasks([src], tmp_path / "out", allowed_roots=[tmp_path / "elsewhere"])
-        assert created[0]["status"] == "failed"
-        assert "不在监听目录内" in created[0]["error"]
-
-    def test_create_reflow_tasks_requires_engine(self, tmp_path):
-        from webapp.tasks import K2NotInstalledError
-        mgr = self._make_manager(tmp_path, k2=None)
-        src = tmp_path / "scan.pdf"
-        src.write_bytes(b"pdf")
-        with pytest.raises(K2NotInstalledError):
-            mgr.create_reflow_tasks([src], tmp_path / "out")
-
-    def test_run_reflow_task_uses_reflow_pdf(self, tmp_path, monkeypatch):
-        mgr = self._make_manager(tmp_path, k2="k2")
-        src = tmp_path / "scan.pdf"
-        src.write_bytes(b"pdf")
-        created = mgr.create_reflow_tasks([src], tmp_path / "out")
-        monkeypatch.setattr(tasks_mod.ec, "reflow_pdf", lambda engine, s, d, on_progress=None, cancel_check=None: (ec.STATUS_OK, "ok"))
-        mgr._run_task(created[0]["id"])
-        snap = mgr.snapshot()[1]
-        assert snap[0]["status"] == "done"
-
-    def test_run_task_reroute_before_overwrite(self, tmp_path, monkeypatch):
-        # 回归：扫描版 pdf→pdf 且 overwrite 且输出目录==源目录时，
-        # 必须先改道 reflow（输出 _k2opt.pdf）再做 overwrite 删除，源文件不得被删。
-        mgr = self._make_manager(tmp_path, k2="k2")
-        src = tmp_path / "scan.pdf"
-        src.write_bytes(b"pdf")
-        task = {
-            "id": "reroute-regression",
-            "upload_id": None,
-            "name": src.name,
-            "src_path": str(src),
-            "kind": "convert",
-            "format_in": "pdf",
-            "format_out": "pdf",
-            "status": "queued",
-            "progress": 0,
-            "message": "",
-            "error": None,
-            "error_detail": None,
-            # 初始 output_path 与源文件同路径（触发 overwrite 删除风险）
-            "output_path": str(tmp_path / (src.stem + ".pdf")),
-            "output_dir": str(tmp_path),
-            "overwrite": True,
-            "preset": "default",
-            "created_at": 0.0,
-            "finished_at": None,
-            "warning": None,
-        }
-        mgr.tasks[task["id"]] = task
-        mgr.task_order.append(task["id"])
-        monkeypatch.setattr(tasks_mod.ec, "pdf_has_text_layer", lambda p: False)
-        monkeypatch.setattr(
-            tasks_mod.ec, "reflow_pdf",
-            lambda engine, s, d, on_progress=None, cancel_check=None: (ec.STATUS_OK, "ok"),
-        )
-        mgr._run_task(task["id"])
-        snap = mgr.snapshot()[1]
-        assert src.exists(), "源文件在 overwrite+reroute 场景下被误删"
-        assert snap[0]["kind"] == "reflow"
-        assert snap[0]["output_path"].endswith("scan_k2opt.pdf")
-        assert snap[0]["status"] == "done"
 
 
 class TestConvertLog:
