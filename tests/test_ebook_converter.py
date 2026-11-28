@@ -684,15 +684,15 @@ class TestReflowPdf:
         dst = tmp_path / "book_k2opt.pdf"
 
         def fake_popen(cmd, **kwargs):
-            out = dst.with_suffix(".partial")
-            out.write_bytes(b"reflowed" * 100)
+            out = str(dst.with_suffix(".partial")) + ".pdf"
+            Path(out).write_bytes(b"reflowed" * 100)
             return self._fake_proc(cmd, tmp_path)
 
         monkeypatch.setattr(ec.subprocess, "Popen", fake_popen)
         status, msg = ec.reflow_pdf(engine, src, dst)
         assert status == ec.STATUS_OK
         assert dst.exists()
-        assert not dst.with_suffix(".partial").exists()
+        assert not Path(str(dst.with_suffix(".partial")) + ".pdf").exists()
 
     def test_reflow_nonzero_exit_fails(self, tmp_path, monkeypatch):
         engine = self._fake_engine(tmp_path)
@@ -715,8 +715,8 @@ class TestReflowPdf:
         dst = tmp_path / "book_k2opt.pdf"
 
         def fake_popen(cmd, **kwargs):
-            out = dst.with_suffix(".partial")
-            out.write_bytes(b"x" * 3000)
+            out = str(dst.with_suffix(".partial")) + ".pdf"
+            Path(out).write_bytes(b"x" * 3000)
             return self._fake_proc(cmd, tmp_path)
 
         monkeypatch.setattr(ec.subprocess, "Popen", fake_popen)

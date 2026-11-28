@@ -321,9 +321,11 @@ def reflow_pdf(engine, src, dst, on_progress=None, cancel_check=None, device=K2P
     src, dst = Path(src), Path(dst)
     if dst.exists():
         return STATUS_SKIPPED, "输出已存在"
-    tmp = dst.with_suffix(".partial")
-    if tmp.exists():
-        tmp.unlink()
+    tmp = dst.with_suffix(".partial")  # k2pdfopt 对无 .pdf 后缀的 -o 会自动追加 .pdf，产物即 tmp + ".pdf"
+    produced = tmp.with_suffix(".partial.pdf")  # k2pdfopt 实际写出的文件名
+    for stale in (tmp, produced):
+        if stale.exists():
+            stale.unlink()
     dst.parent.mkdir(parents=True, exist_ok=True)
     cmd = [str(engine), "-ui-", "-x", "-dev", device, "-o", str(tmp), str(src)]
     try:
@@ -340,7 +342,7 @@ def reflow_pdf(engine, src, dst, on_progress=None, cancel_check=None, device=K2P
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.communicate(timeout=10)
-                tmp.unlink(missing_ok=True)
+                produced.unlink(missing_ok=True)
                 return STATUS_FAILED, "重排超时"
         else:
             threads = [
@@ -358,30 +360,30 @@ def reflow_pdf(engine, src, dst, on_progress=None, cancel_check=None, device=K2P
                     if cancel_check is not None and cancel_check():
                         proc.kill()
                         proc.communicate(timeout=10)
-                        tmp.unlink(missing_ok=True)
+                        produced.unlink(missing_ok=True)
                         return STATUS_FAILED, "已取消"
                     if time.monotonic() > deadline:
                         proc.kill()
                         proc.communicate(timeout=10)
-                        tmp.unlink(missing_ok=True)
+                        produced.unlink(missing_ok=True)
                         return STATUS_FAILED, "重排超时"
             for thread in threads:
                 thread.join(timeout=5)
         if proc.returncode != 0:
-            tmp.unlink(missing_ok=True)
+            produced.unlink(missing_ok=True)
             return STATUS_FAILED, "k2pdfopt 重排失败（退出码非 0）"
-        if not tmp.exists() or tmp.stat().st_size < 1:
-            tmp.unlink(missing_ok=True)
+        if not produced.exists() or produced.stat().st_size < 1:
+            produced.unlink(missing_ok=True)
             return STATUS_FAILED, "k2pdfopt 未产生输出文件"
         src_size = src.stat().st_size
-        tmp_size = tmp.stat().st_size
+        tmp_size = produced.stat().st_size
         if tmp_size > REFLOW_MAX_OVERSIZE_FACTOR * src_size and tmp_size > REFLOW_OVERSIZE_FLOOR_BYTES:
-            tmp.unlink(missing_ok=True)
+            produced.unlink(missing_ok=True)
             return STATUS_FAILED, "重排输出体积异常，已放弃"
-        tmp.replace(dst)
+        produced.replace(dst)
         return STATUS_OK, f"{dst.name}（{dst.stat().st_size // 1024} KB）"
     except OSError as exc:
-        tmp.unlink(missing_ok=True)
+        produced.unlink(missing_ok=True)
         return STATUS_FAILED, f"重排执行出错: {exc}"
 
 
