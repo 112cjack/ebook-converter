@@ -72,11 +72,19 @@ class TestSettingsModule:
 
     def test_save_load_roundtrip(self, tmp_path):
         settings_mod.save({"output_dir": r"D:\Out", "engine_path": "x.exe",
-                           "upload_limit_mb": 50, "k2pdfopt_path": r"D:\Tools\k2pdfopt.exe"},
+                           "upload_limit_mb": 50},
                           base_dir=tmp_path)
         assert settings_mod.load(tmp_path)["output_dir"] == r"D:\Out"
         assert settings_mod.load(tmp_path)["upload_limit_mb"] == 50
-        assert settings_mod.load(tmp_path)["k2pdfopt_path"] == r"D:\Tools\k2pdfopt.exe"
+
+    def test_legacy_k2pdfopt_path_no_longer_read(self, tmp_path):
+        # V1.6 移除 k2pdfopt 通道：旧 settings.json 中的 k2pdfopt_path 不再读取，
+        # 保存时随 DEFAULTS 白名单自然消失。
+        settings_mod.save({"k2pdfopt_path": r"D:\Tools\k2pdfopt.exe"}, base_dir=tmp_path)
+        data = settings_mod.load(tmp_path)
+        assert "k2pdfopt_path" not in data
+        on_disk = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
+        assert "k2pdfopt_path" not in on_disk
 
     def test_corrupted_file_falls_back_to_defaults(self, tmp_path):
         (tmp_path / "settings.json").write_text("{bad json", encoding="utf-8")
@@ -487,15 +495,6 @@ class TestSettingsApi:
         assert resp.status_code == 400
         assert "不存在" in resp.get_json()["error"]
 
-    def test_k2pdfopt_path_roundtrip_and_validation(self, client, tmp_path):
-        tool = tmp_path / "k2pdfopt.exe"
-        tool.write_bytes(b"x")
-        resp = client.post("/api/settings", json={"k2pdfopt_path": str(tool)})
-        assert resp.status_code == 200
-        assert client.get("/api/settings").get_json()["k2pdfopt_path"] == str(tool)
-        assert client.post("/api/settings", json={"k2pdfopt_path": "relative"}).status_code == 400
-        assert client.post("/api/settings", json={"k2pdfopt_path": str(tmp_path)}).status_code == 400
-
     def test_output_dir_setting_refreshes_watcher_skip_roots(self, client, app_env, tmp_path):
         out = tmp_path / "new-output"
         assert client.post("/api/settings", json={"output_dir": str(out)}).status_code == 200
@@ -504,46 +503,6 @@ class TestSettingsApi:
         assert app_env.extensions["watcher"]._skip_roots == []
 
 
-class TestApiReflow:
-    def test_status_includes_k2pdfopt(self, client):
-        state = client.get("/api/status").get_json()["k2pdfopt"]
-        assert set(state) == {"installed", "path"}
-
-    def test_reflow_missing_engine_returns_409(self, client, app_env):
-        src = app_env.extensions["task_manager"].upload_dir / "source.pdf"
-        src.parent.mkdir(parents=True, exist_ok=True)
-        src.write_bytes(b"pdf")
-        app_env.extensions["task_manager"].k2_resolver = lambda: None
-        response = client.post("/api/reflow", json={"paths": [str(src)]})
-        assert response.status_code == 409
-        assert "k2pdfopt" in response.get_json()
-
-    def test_reflow_invalid_paths_return_400(self, client, tmp_path):
-        good = tmp_path / "good.pdf"
-        good.write_bytes(b"pdf")
-        missing = tmp_path / "missing.pdf"
-        for path in ("relative.pdf", str(tmp_path / "not.pdf"), str(missing)):
-            response = client.post("/api/reflow", json={"paths": [path]})
-            assert response.status_code == 400
-
-    def test_reflow_rejects_path_outside_allowed_roots(self, client, app_env, tmp_path):
-        src = tmp_path / "outside" / "source.pdf"
-        src.parent.mkdir()
-        src.write_bytes(b"pdf")
-        app_env.extensions["task_manager"].k2_resolver = lambda: "fake-k2"
-        response = client.post("/api/reflow", json={"paths": [str(src)]})
-        assert response.status_code == 400
-        assert "监听目录" in response.get_json()["error"]
-
-    def test_reflow_creates_reflow_tasks(self, client, app_env, tmp_path):
-        src = app_env.extensions["task_manager"].upload_dir / "source.pdf"
-        src.parent.mkdir(parents=True, exist_ok=True)
-        src.write_bytes(b"pdf")
-        mgr = app_env.extensions["task_manager"]
-        mgr.k2_resolver = lambda: "fake-k2"
-        response = client.post("/api/reflow", json={"paths": [str(src)], "output_dir": str(tmp_path / "out")})
-        assert response.status_code == 201
-        assert response.get_json()["tasks"][0]["kind"] == "reflow"
 
     def test_watch_accepts_recursive(self, client, tmp_path):
         response = client.post("/api/watch", json={"rules": [{
@@ -1362,92 +1321,6 @@ class TestAutoConvert:
         assert client.get("/api/tasks").get_json()["tasks"] == []
 
 
-class TestReflowTasks:
-    def _make_manager(self, tmp_path, k2=None):
-        mgr = tasks_mod.TaskManager(tmp_path / "uploads", engine_resolver=lambda: "engine")
-        mgr.k2_resolver = (lambda: k2) if k2 else (lambda: None)
-        return mgr
-
-    def test_create_reflow_tasks_builds_k2opt_name(self, tmp_path):
-        mgr = self._make_manager(tmp_path, k2="k2")
-        src = tmp_path / "scan.pdf"
-        src.write_bytes(b"pdf")
-        created = mgr.create_reflow_tasks([src], tmp_path / "out")
-        assert len(created) == 1
-        task = created[0]
-        assert task["kind"] == "reflow"
-        assert Path(task["output_path"]).name == "scan_k2opt.pdf"
-        assert task["upload_id"] is None
-        assert task["src_path"] == str(src.resolve())
-
-    def test_create_reflow_tasks_rejects_outside_roots(self, tmp_path):
-        mgr = self._make_manager(tmp_path, k2="k2")
-        src = tmp_path / "scan.pdf"
-        src.write_bytes(b"pdf")
-        created = mgr.create_reflow_tasks([src], tmp_path / "out", allowed_roots=[tmp_path / "elsewhere"])
-        assert created[0]["status"] == "failed"
-        assert "不在监听目录内" in created[0]["error"]
-
-    def test_create_reflow_tasks_requires_engine(self, tmp_path):
-        from webapp.tasks import K2NotInstalledError
-        mgr = self._make_manager(tmp_path, k2=None)
-        src = tmp_path / "scan.pdf"
-        src.write_bytes(b"pdf")
-        with pytest.raises(K2NotInstalledError):
-            mgr.create_reflow_tasks([src], tmp_path / "out")
-
-    def test_run_reflow_task_uses_reflow_pdf(self, tmp_path, monkeypatch):
-        mgr = self._make_manager(tmp_path, k2="k2")
-        src = tmp_path / "scan.pdf"
-        src.write_bytes(b"pdf")
-        created = mgr.create_reflow_tasks([src], tmp_path / "out")
-        monkeypatch.setattr(tasks_mod.ec, "reflow_pdf", lambda engine, s, d, on_progress=None, cancel_check=None: (ec.STATUS_OK, "ok"))
-        mgr._run_task(created[0]["id"])
-        snap = mgr.snapshot()[1]
-        assert snap[0]["status"] == "done"
-
-    def test_run_task_reroute_before_overwrite(self, tmp_path, monkeypatch):
-        # 回归：扫描版 pdf→pdf 且 overwrite 且输出目录==源目录时，
-        # 必须先改道 reflow（输出 _k2opt.pdf）再做 overwrite 删除，源文件不得被删。
-        mgr = self._make_manager(tmp_path, k2="k2")
-        src = tmp_path / "scan.pdf"
-        src.write_bytes(b"pdf")
-        task = {
-            "id": "reroute-regression",
-            "upload_id": None,
-            "name": src.name,
-            "src_path": str(src),
-            "kind": "convert",
-            "format_in": "pdf",
-            "format_out": "pdf",
-            "status": "queued",
-            "progress": 0,
-            "message": "",
-            "error": None,
-            "error_detail": None,
-            # 初始 output_path 与源文件同路径（触发 overwrite 删除风险）
-            "output_path": str(tmp_path / (src.stem + ".pdf")),
-            "output_dir": str(tmp_path),
-            "overwrite": True,
-            "preset": "default",
-            "created_at": 0.0,
-            "finished_at": None,
-            "warning": None,
-        }
-        mgr.tasks[task["id"]] = task
-        mgr.task_order.append(task["id"])
-        monkeypatch.setattr(tasks_mod.ec, "pdf_has_text_layer", lambda p: False)
-        monkeypatch.setattr(
-            tasks_mod.ec, "reflow_pdf",
-            lambda engine, s, d, on_progress=None, cancel_check=None: (ec.STATUS_OK, "ok"),
-        )
-        mgr._run_task(task["id"])
-        snap = mgr.snapshot()[1]
-        assert src.exists(), "源文件在 overwrite+reroute 场景下被误删"
-        assert snap[0]["kind"] == "reflow"
-        assert snap[0]["output_path"].endswith("scan_k2opt.pdf")
-        assert snap[0]["status"] == "done"
-
 
 class TestConvertLog:
     def test_append_log_creates_file(self, tmp_path):
@@ -1568,3 +1441,260 @@ class TestStatusAndPages:
         resp = client.get("/api/unknown")
         assert resp.status_code == 404
         assert resp.get_json()["error"] == "接口不存在"
+
+
+# ── OCR 通道（V1.6 第二步）──
+
+
+def make_fake_runner(pages_lines, delay_per_page=0.0):
+    """构造假 OCR 识别函数：按页返回预置行，记录收到的参数。"""
+    calls = {"src": [], "cancelled_seen": False}
+
+    def runner(src, on_progress=None, cancel_check=None, dpi=300):
+        calls["src"].append(src)
+        results = []
+        for index, lines in enumerate(pages_lines):
+            if cancel_check is not None and cancel_check():
+                from webapp.ocr import OcrCancelled
+                raise OcrCancelled()
+            if delay_per_page:
+                time.sleep(delay_per_page)
+            results.append("\n".join(lines))
+            if on_progress is not None:
+                on_progress(index + 1, len(pages_lines))
+        return results
+
+    runner.calls = calls
+    return runner
+
+
+class TestOcrTaskLayer:
+    def _make_pdf(self, tmp_path, name="扫描书.pdf"):
+        import pymupdf
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
+        for i in range(24):
+            page.insert_text((60, 60 + i * 32), "正常单栏印刷文字内容的一整行示例" * 2,
+                             fontsize=11)
+        path = tmp_path / name
+        doc.save(str(path))
+        doc.close()
+        return path
+
+    def test_create_ocr_tasks_validation(self, app_env, tmp_path):
+        mgr = app_env.extensions["task_manager"]
+        # 相对路径 / 不存在 / 非 pdf → failed 不入队
+        created = mgr.create_ocr_tasks(
+            ["relative.pdf", tmp_path / "ghost.pdf", tmp_path / "x.txt"],
+            tmp_path / "out", allowed_roots=None)
+        assert len(created) == 3
+        assert all(t["status"] == "failed" for t in created)
+        assert mgr._queue.unfinished_tasks == 0
+        assert all(t["kind"] == "ocr" for t in created)
+
+    def test_create_ocr_task_outside_roots_fails(self, app_env, tmp_path):
+        mgr = app_env.extensions["task_manager"]
+        mgr._ocr_runner = make_fake_runner([["第一章", "正文。"]])  # 防止 worker 真跑模型
+        outside_dir = tmp_path / "别处"
+        outside_dir.mkdir()
+        outside = self._make_pdf(outside_dir, "outside.pdf")
+        # allowed_roots 只含 inside 所在的子目录，outside 的父目录不在其中
+        watched = tmp_path / "书库"
+        watched.mkdir()
+        inside = self._make_pdf(watched)
+        created = mgr.create_ocr_tasks([inside, outside], tmp_path / "out",
+                                       allowed_roots=[watched])
+        statuses = {Path(t["name"]).name: t["status"] for t in created}
+        assert statuses["outside.pdf"] == "failed"
+        assert "允许的目录" in (created[1]["error"] or "")
+        assert statuses["扫描书.pdf"] in ("queued", "converting", "done")  # worker 可能已取走
+        assert mgr.wait_idle()
+
+    def test_ocr_task_success_flow(self, app_env, tmp_path):
+        mgr = app_env.extensions["task_manager"]
+        src = self._make_pdf(tmp_path)
+        out = tmp_path / "out"
+        mgr._ocr_runner = make_fake_runner([["第一章", "正文第一段。"], ["第二章", "新章。"]])
+        created = mgr.create_ocr_tasks([src], out, allowed_roots=[tmp_path])
+        assert created[0]["status"] == "queued"
+        assert created[0]["output_path"].endswith("扫描书_ocr.epub")
+        assert mgr.wait_idle()
+        task = mgr.tasks[created[0]["id"]]
+        assert task["status"] == "done"
+        assert "2 页" in task["message"]
+        assert (out / "扫描书_ocr.epub").exists()
+        assert (out / "扫描书_ocr.txt").exists()
+        assert src.exists()  # 源文件永不删改
+        # 输出文件已登记，open-file 可放行
+        assert str((out / "扫描书_ocr.epub").resolve()) in mgr.registered_files
+
+    def test_ocr_task_logs_to_conversion_log(self, app_env, tmp_path):
+        mgr = app_env.extensions["task_manager"]
+        src = self._make_pdf(tmp_path)
+        mgr._ocr_runner = make_fake_runner([["正文。"]])
+        created = mgr.create_ocr_tasks([src], tmp_path / "out", allowed_roots=[tmp_path])
+        assert mgr.wait_idle()
+        log_text = (tmp_path / "logs" / "conversion.log").read_text(encoding="utf-8")
+        assert "扫描书.pdf" in log_text and "pdf→epub" in log_text
+
+    def test_ocr_task_preflight_two_column_fails(self, app_env, tmp_path, monkeypatch):
+        from webapp import ocr as ocr_mod
+        mgr = app_env.extensions["task_manager"]
+        src = self._make_pdf(tmp_path)
+        mgr._ocr_runner = make_fake_runner([["x"]])
+        monkeypatch.setattr(ocr_mod, "preflight_scan_pdf",
+                            lambda p, **k: {"ok": False, "reason": "two_column"})
+        created = mgr.create_ocr_tasks([src], tmp_path / "out", allowed_roots=[tmp_path])
+        assert mgr.wait_idle()
+        task = mgr.tasks[created[0]["id"]]
+        assert task["status"] == "failed"
+        assert "双栏" in task["error"]
+        assert not (tmp_path / "out" / "扫描书_ocr.epub").exists()
+
+    def test_ocr_task_preflight_blank_fails(self, app_env, tmp_path, monkeypatch):
+        from webapp import ocr as ocr_mod
+        mgr = app_env.extensions["task_manager"]
+        src = self._make_pdf(tmp_path)
+        mgr._ocr_runner = make_fake_runner([["x"]])
+        monkeypatch.setattr(ocr_mod, "preflight_scan_pdf",
+                            lambda p, **k: {"ok": False, "reason": "blank"})
+        created = mgr.create_ocr_tasks([src], tmp_path / "out", allowed_roots=[tmp_path])
+        assert mgr.wait_idle()
+        assert "空白" in mgr.tasks[created[0]["id"]]["error"]
+
+    def test_ocr_task_cancel_midway(self, app_env, tmp_path):
+        mgr = app_env.extensions["task_manager"]
+        src = self._make_pdf(tmp_path)
+        # 逐页慢速识别：第 2 页起检查取消
+        state = {"page": 0}
+
+        def slow_runner(src, on_progress=None, cancel_check=None, dpi=300):
+            for page_index in range(3):
+                if cancel_check is not None and cancel_check():
+                    from webapp.ocr import OcrCancelled
+                    raise OcrCancelled()
+                state["page"] = page_index + 1
+                time.sleep(0.15)
+                if on_progress is not None:
+                    on_progress(page_index + 1, 3)
+            return ["页"] * 3
+
+        mgr._ocr_runner = slow_runner
+        created = mgr.create_ocr_tasks([src], tmp_path / "out", allowed_roots=[tmp_path])
+        tid = created[0]["id"]
+        # 等 worker 进入识别再请求取消
+        deadline = time.time() + 5
+        while mgr.tasks[tid]["status"] != "converting" and time.time() < deadline:
+            time.sleep(0.02)
+        mgr.request_cancel(tid)
+        assert mgr.wait_idle()
+        task = mgr.tasks[tid]
+        assert task["status"] == "cancelled"
+        assert "取消" in task["message"]
+        assert not (tmp_path / "out" / "扫描书_ocr.epub").exists()
+
+    def test_ocr_unavailable_fails_with_clear_message(self, app_env, tmp_path, monkeypatch):
+        from webapp import ocr as ocr_mod
+        mgr = app_env.extensions["task_manager"]
+        src = self._make_pdf(tmp_path)
+        mgr._ocr_runner = make_fake_runner([["x"]])
+        monkeypatch.setattr(ocr_mod, "ocr_available", lambda: False)
+        created = mgr.create_ocr_tasks([src], tmp_path / "out", allowed_roots=[tmp_path])
+        assert mgr.wait_idle()
+        task = mgr.tasks[created[0]["id"]]
+        assert task["status"] == "failed"
+        assert "PaddleOCR" in task["error"]
+
+    def test_ocr_internal_error_maps_to_friendly(self, app_env, tmp_path):
+        mgr = app_env.extensions["task_manager"]
+        src = self._make_pdf(tmp_path)
+
+        def boom(src, on_progress=None, cancel_check=None, dpi=300):
+            raise RuntimeError("tensor shape mismatch")
+
+        mgr._ocr_runner = boom
+        created = mgr.create_ocr_tasks([src], tmp_path / "out", allowed_roots=[tmp_path])
+        assert mgr.wait_idle()
+        task = mgr.tasks[created[0]["id"]]
+        assert task["status"] == "failed"
+        assert task["error"] == "OCR 识别失败，请重试或更换文件"
+        assert "tensor" in task["error_detail"]
+
+
+class TestOcrApi:
+    def _make_pdf(self, tmp_path):
+        import pymupdf
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
+        for i in range(24):
+            page.insert_text((60, 60 + i * 32), "正常单栏印刷文字内容的一整行示例" * 2,
+                             fontsize=11)
+        path = tmp_path / "书.pdf"
+        doc.save(str(path))
+        doc.close()
+        return path
+
+    def test_ocr_unavailable_returns_409(self, client, app_env, tmp_path, monkeypatch):
+        from webapp import ocr as ocr_mod
+        src = self._make_pdf(tmp_path)
+        client.post("/api/watch", json={"rules": [{"folder": str(tmp_path), "format": "epub"}]})
+        monkeypatch.setattr(ocr_mod, "ocr_available", lambda: False)
+        resp = client.post("/api/ocr", json={"paths": [str(src)]})
+        assert resp.status_code == 409
+        assert "PaddleOCR" in resp.get_json()["error"]
+
+    def test_ocr_creates_tasks_and_runs(self, client, app_env, tmp_path):
+        mgr = app_env.extensions["task_manager"]
+        src = self._make_pdf(tmp_path)
+        client.post("/api/watch", json={"rules": [{"folder": str(tmp_path), "format": "epub"}]})
+        mgr._ocr_runner = make_fake_runner([["第一章", "正文。"]])
+        resp = client.post("/api/ocr", json={"paths": [str(src)],
+                                             "output_dir": str(tmp_path / "out")})
+        assert resp.status_code == 201
+        task = resp.get_json()["tasks"][0]
+        assert task["kind"] == "ocr"
+        assert task["status"] in ("queued", "converting")  # worker 可能已取走
+        assert task["output_path"].endswith("书_ocr.epub")
+        assert mgr.wait_idle()
+        final = client.get("/api/tasks").get_json()["tasks"][0]
+        assert final["status"] == "done"
+
+    def test_ocr_rejects_missing_paths_field(self, client, app_env):
+        resp = client.post("/api/ocr", json={})
+        assert resp.status_code == 400
+        assert "paths" in resp.get_json()["error"]
+
+    def test_ocr_rejects_nonexistent_file(self, client, app_env, tmp_path):
+        client.post("/api/watch", json={"rules": [{"folder": str(tmp_path), "format": "epub"}]})
+        resp = client.post("/api/ocr", json={"paths": [str(tmp_path / "ghost.pdf")]})
+        assert resp.status_code == 201  # 校验在任务层，建 failed 任务
+        assert resp.get_json()["tasks"][0]["status"] == "failed"
+
+    def test_ocr_rejects_non_pdf(self, client, app_env, tmp_path):
+        client.post("/api/watch", json={"rules": [{"folder": str(tmp_path), "format": "epub"}]})
+        txt = tmp_path / "书.txt"
+        txt.write_text("x", encoding="utf-8")
+        resp = client.post("/api/ocr", json={"paths": [str(txt)]})
+        assert resp.get_json()["tasks"][0]["status"] == "failed"
+        assert "PDF" in resp.get_json()["tasks"][0]["error"]
+
+    def test_ocr_rejects_relative_output_dir(self, client, app_env, tmp_path):
+        src = self._make_pdf(tmp_path)
+        client.post("/api/watch", json={"rules": [{"folder": str(tmp_path), "format": "epub"}]})
+        resp = client.post("/api/ocr", json={"paths": [str(src)], "output_dir": "rel"})
+        assert resp.status_code == 400
+
+    def test_ocr_upload_dir_as_output_rejected(self, client, app_env, tmp_path):
+        src = self._make_pdf(tmp_path)
+        client.post("/api/watch", json={"rules": [{"folder": str(tmp_path), "format": "epub"}]})
+        upload_dir = str(app_env.extensions["task_manager"].upload_dir)
+        resp = client.post("/api/ocr", json={"paths": [str(src)], "output_dir": upload_dir})
+        assert resp.status_code == 400
+
+    def test_status_carries_ocr_availability(self, client, app_env, monkeypatch):
+        from webapp import ocr as ocr_mod
+        body = client.get("/api/status").get_json()
+        assert body["ocr"]["available"] is True  # 本机已装
+        monkeypatch.setattr(ocr_mod, "ocr_available", lambda: False)
+        body2 = app_env.test_client().get("/api/status").get_json()
+        assert body2["ocr"]["available"] is False

@@ -3,6 +3,8 @@
 
 监听规则自 V1.3 起为列表结构（watch_rules）；V1.2 的单规则字段
 （watch_enabled/watch_folder/watch_format）读取时一次性迁移，不再使用。
+V1.6 移除 k2pdfopt 通道后，旧 settings.json 里的 k2pdfopt_path 不再读取，
+下次保存时自然消失。
 """
 
 import json
@@ -19,7 +21,6 @@ MAX_UPLOAD_LIMIT_MB = 4096
 DEFAULTS = {
     "output_dir": "",
     "engine_path": "",
-    "k2pdfopt_path": "",
     "upload_limit_mb": DEFAULT_UPLOAD_LIMIT_MB,
     # 文件夹监听（F8）：每条规则要求某文件夹内文件全部为某格式
     "watch_rules": [],

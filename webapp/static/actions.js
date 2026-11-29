@@ -117,6 +117,51 @@ window.Shudu = window.Shudu || {};
     }).catch(function (err) { if (!err.network) S.toast(err.message, "warn"); });
   }
 
+  // ── OCR 转 EPUB（V1.6）──
+
+  function submitOcr(upload) {
+    // 首次点击提示模型下载（方案 §6：首次使用引导，每次会话一次）
+    if (!S.state.ocrHintShown) {
+      S.state.ocrHintShown = true;
+      S.toast("首次使用需下载约 100MB 识别模型，耗时视网络而定", "warn");
+    }
+    var body = { paths: [upload.stored_path] };
+    var outDir = S.state.outputDir || S.state.lastOutputDir;
+    if (outDir) body.output_dir = outDir;
+    S.api("/api/ocr", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }).then(function () {
+      S.announce("开始 OCR 识别：" + upload.name);
+      S.toast("已开始 OCR 识别（逐页进行，耗时较长，可随时取消）", "ok");
+      S.state.wasBusy = true;
+      return S.refreshTasks();
+    }).catch(function (err) {
+      if (!err.network) S.toast(err.message, "warn");
+      S.refreshTasks();
+    });
+  }
+
+  // 上传行内 OCR 按钮的显示与事件（render.js 渲染行后调用挂载点）
+  function mountOcrButtons(root) {
+    var scope = root || document;
+    Array.prototype.forEach.call(scope.querySelectorAll("[data-ocr-upload]"), function (btn) {
+      if (btn.dataset.ocrBound) return;
+      btn.dataset.ocrBound = "1";
+      btn.addEventListener("click", function () {
+        var uploadId = btn.getAttribute("data-ocr-upload");
+        var upload = S.state.uploads.find(function (u) { return u.id === uploadId; });
+        if (!upload) return;
+        if (!S.state.ocrAvailable) {
+          S.toast("OCR 组件不可用：需要源码版并安装 PaddleOCR", "warn");
+          return;
+        }
+        submitOcr(upload);
+      });
+    });
+  }
+
   function cancelTask(taskId) {
     S.api("/api/cancel", {
       method: "POST",
@@ -172,7 +217,6 @@ window.Shudu = window.Shudu || {};
     S.api("/api/settings").then(function (body) {
       S.$("x-outdir").value = body.output_dir || "";
       S.$("x-calpath").value = body.engine_path || "";
-      S.$("x-k2path").value = body.k2pdfopt_path || "";
       S.$("x-limit").value = body.upload_limit_mb || 200;
       // 仅打包版（exe）显示桌面快捷方式入口；脚本版用 start.bat
       S.$("x-mkshortcut").hidden = !S.state.frozen;
@@ -189,7 +233,6 @@ window.Shudu = window.Shudu || {};
       body: JSON.stringify({
         output_dir: S.$("x-outdir").value.trim(),
         engine_path: S.$("x-calpath").value.trim(),
-        k2pdfopt_path: S.$("x-k2path").value.trim(),
         upload_limit_mb: parseInt(S.$("x-limit").value, 10),
       }),
     }).then(function () {
@@ -200,7 +243,6 @@ window.Shudu = window.Shudu || {};
       });
     }).then(function () {
       S.$("x-setdlg").close();
-      return S.loadStatus().then(S.renderK2Status);
     }).catch(function (err) {
       if (!err.network) S.toast(err.message, "warn");
     });
@@ -234,6 +276,47 @@ window.Shudu = window.Shudu || {};
     var d = new Date(ts * 1000);
     var pad = function (x) { return (x < 10 ? "0" : "") + x; };
     return pad(d.getHours()) + ":" + pad(d.getMinutes());
+  }
+
+  // 每次 renderList 后调用：为 PDF 行注入 OCR 按钮（只增不改，不碰改版会话的样式与结构）。
+  // 行顺序与 state.uploads（未移除）一致：renderList 按 visible 顺序 appendChild。
+  function renderOcrButtons() {
+    if (!S.state.ocrAvailable) return;
+    var rows = document.querySelectorAll("#x-list > .x-row");
+    var visible = S.state.uploads.filter(function (u) { return !u.removed; });
+    Array.prototype.forEach.call(rows, function (row, index) {
+      var upload = visible[index];
+      if (!upload || upload.format !== "pdf") return;
+      var task = S.latestTaskOf(upload.id);
+      var busy = task && (task.status === "queued" || task.status === "converting");
+      var existing = row.querySelector("[data-ocr-upload]");
+      if (busy) {
+        if (existing) existing.remove();
+        return;
+      }
+      if (existing) {
+        existing.hidden = false;
+        return;
+      }
+      var acts = row.querySelector(".x-acts");
+      if (!acts) return;
+      var btn = S.el("button", "x-mini", "OCR 转 EPUB");
+      btn.type = "button";
+      btn.setAttribute("data-ocr-upload", upload.id);
+      btn.title = "识别扫描页文字并生成 EPUB（逐页进行，耗时较长）";
+      btn.addEventListener("click", function () {
+        var current = S.state.uploads.find(function (u) { return u.id === upload.id; });
+        if (!current) return;
+        if (!S.state.ocrAvailable) {
+          S.toast("OCR 组件不可用：需要源码版并安装 PaddleOCR", "warn");
+          return;
+        }
+        S.submitOcr(current);
+      });
+      // 移除按钮（图标钮）保持在最右：插到它前面
+      var rm = acts.querySelector(".x-icobtn");
+      if (rm) acts.insertBefore(btn, rm); else acts.appendChild(btn);
+    });
   }
 
   // ── 事件绑定 ──
@@ -316,4 +399,7 @@ window.Shudu = window.Shudu || {};
   S.retryTask = retryTask;
   S.cancelTask = cancelTask;
   S.removeUploads = removeUploads;
+  S.submitOcr = submitOcr;
+  S.renderOcrButtons = renderOcrButtons;
+  S.mountOcrButtons = mountOcrButtons;
 })(window.Shudu);

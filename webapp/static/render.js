@@ -28,23 +28,6 @@ window.Shudu = window.Shudu || {};
     }
   }
 
-  function renderK2Status() {
-    S.api("/api/status").then(function (body) {
-      var badge = S.$("x-k2status");
-      S.state.status = body;
-      var k2 = body.k2pdfopt || {};
-      badge.textContent = "";
-      badge.textContent = k2.installed ? "k2pdfopt 已就绪" : "k2pdfopt 未检测到";
-      badge.title = k2.path || k2.error || "";
-      if (!k2.installed) {
-        var link = S.el("button", "x-linkbtn", "下载");
-        link.type = "button";
-        link.addEventListener("click", function () { window.open("https://willus.com/k2pdfopt/download/", "_blank"); });
-        badge.appendChild(link);
-      }
-    }).catch(function () {});
-  }
-
   // ── 渲染：格式按钮与支持说明 ──
 
   function renderFormatButtons() {
@@ -91,6 +74,74 @@ window.Shudu = window.Shudu || {};
     return found;
   }
 
+  // 状态 → 过滤分类：queued/converting→run，done→done，failed→fail，其余→none
+  function taskStatusClass(task) {
+    if (!task) return "none";
+    if (task.status === "queued" || task.status === "converting") return "run";
+    if (task.status === "done") return "done";
+    if (task.status === "failed") return "fail";
+    return "none";
+  }
+
+  // ── 统计过滤 chips ──
+  // curFilter: all/run/done/fail；applyFilter 按 .x-row[data-st] 过滤可见性。
+  // 行分类为 none（无任务/跳过/取消）只在「全部」显示，不计入任何计数。
+  var curFilter = "all";
+
+  function updateStats(visible) {
+    var counts = { run: 0, done: 0, fail: 0 };
+    visible.forEach(function (u) {
+      var c = taskStatusClass(latestTaskOf(u.id));
+      if (counts[c] != null) counts[c]++;
+    });
+    Array.prototype.forEach.call(document.querySelectorAll(".x-stat"), function (b) {
+      var f = b.getAttribute("data-f");
+      var num = counts[f];
+      var label = b.getAttribute("data-label") || b.firstChild.textContent;
+      b.setAttribute("data-label", label);
+      var bold = b.querySelector("b");
+      if (bold) bold.textContent = num ? String(num) : "";
+    });
+    applyFilter(curFilter);
+  }
+
+  function applyFilter(f) {
+    curFilter = f;
+    var rows = document.querySelectorAll("#x-list > .x-row");
+    var shown = 0;
+    Array.prototype.forEach.call(rows, function (r) {
+      var st = r.getAttribute("data-st") || "none";
+      var hit = f === "all" || st === f;
+      r.hidden = !hit;
+      if (hit) shown++;
+    });
+    var total = document.querySelectorAll("#x-list > .x-row").length;
+    var empty = S.$("x-empty");
+    // 过滤后无可见行但列表非空 → 显示提示（复用空态文案会误导，用计数行说明）
+    if (total && !shown && empty) {
+      empty.hidden = false;
+      empty.setAttribute("data-filtered", "1");
+      empty.textContent = "没有符合筛选条件的任务。";
+    } else if (empty) {
+      empty.hidden = !!total;
+      if (empty.getAttribute("data-filtered")) {
+        empty.removeAttribute("data-filtered");
+        empty.textContent = "还没有文件。从左侧拖拽导入，或点「选择文件」开始。";
+      }
+    }
+  }
+
+  function initStatButtons() {
+    Array.prototype.forEach.call(document.querySelectorAll(".x-stat"), function (b) {
+      b.addEventListener("click", function () {
+        Array.prototype.forEach.call(document.querySelectorAll(".x-stat"), function (x) {
+          x.setAttribute("aria-pressed", x === b ? "true" : "false");
+        });
+        applyFilter(b.getAttribute("data-f") || "all");
+      });
+    });
+  }
+
   function renderList() {
     var list = S.$("x-list");
     list.textContent = "";
@@ -101,14 +152,19 @@ window.Shudu = window.Shudu || {};
 
     var n = visible.length;
     S.$("x-count").textContent = n ? "（" + n + "）" : "";
-    S.$("x-empty").style.display = n ? "none" : "";
+    S.$("x-empty").hidden = !!n;
     S.$("x-clear").disabled = !n || S.state.uploading;
+    S.updateStats(visible);
     updateAction();
     updateOverall();
   }
 
   function renderRow(upload, task) {
     var row = S.el("div", "x-row");
+    var cls = taskStatusClass(task);
+    row.dataset.st = cls;
+    if (task && task.status === "converting") row.classList.add("is-running");
+    if (task && task.status === "failed") row.classList.add("is-fail");
 
     var spine = S.el("span", "x-spine");
     spine.style.background = S.SPINE[S.fmtLabel(upload.format)] || S.SPINE.TXT;
@@ -122,29 +178,6 @@ window.Shudu = window.Shudu || {};
       var flag = S.el("span", "x-flagwarn", "扫描版");
       flag.title = "疑似扫描版 PDF（无文字层），转成文本格式可能内容缺失";
       nameRow.appendChild(flag);
-      if (!upload.removed && String(upload.format).toLowerCase() === "pdf" && upload.stored_path) {
-        var reflowBtn = S.el("button", "x-btn x-btnsm", "重排");
-        reflowBtn.type = "button";
-        reflowBtn.addEventListener("click", async function () {
-          reflowBtn.disabled = true;
-          try {
-            var installed = S.state.status && S.state.status.k2pdfopt && S.state.status.k2pdfopt.installed;
-            if (!installed) {
-              S.toast("未找到 k2pdfopt，请先下载并在设置中指定路径");
-              window.open("https://willus.com/k2pdfopt/download/", "_blank");
-              return;
-            }
-            var result = await S.api("/api/reflow", {
-              method: "POST", headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ paths: [upload.stored_path] }),
-            });
-            S.toast(result.tasks ? "已加入重排队列（" + result.tasks.length + " 个）" : "已加入重排队列", "ok");
-            S.refreshTasks();
-          } catch (err) { if (!err.network) S.toast(err.message, "warn"); }
-          finally { reflowBtn.disabled = false; }
-        });
-        nameRow.appendChild(reflowBtn);
-      }
     }
     if (upload.truncated) {
       var trunc = S.el("span", "x-flagwarn", "文件名过长已截断");
@@ -169,26 +202,30 @@ window.Shudu = window.Shudu || {};
 
   function renderStatus(upload, task) {
     var st = S.el("div", "x-status");
-    var reflow = task && task.kind === "reflow";
     if (!task || task.status === "queued") {
-      st.appendChild(S.el("span", "x-badge", task ? (reflow ? "排队重排" : task.status_label) : "等待"));
+      st.appendChild(S.el("span", "x-badge", task ? task.status_label : "等待"));
     } else if (task.status === "converting") {
-      var prow = S.el("div", "x-prow");
+      var pblock = S.el("div", "x-pblock");
+      var ptop = S.el("div", "x-ptop");
+      var stage = S.el("span", "x-pstage",
+        task.progress > 0 ? "正在转换 " + task.progress + "%" : "正在转换…");
+      var pct = S.el("span", "x-peta", "");
+      ptop.appendChild(stage);
+      ptop.appendChild(pct);
+      pblock.appendChild(ptop);
       var bar = S.el("div", "x-pbar");
       var fill = S.el("div", "x-pfill" + (task.progress > 0 ? "" : " is-indet"));
       fill.style.width = task.progress > 0 ? task.progress + "%" : "";
       bar.appendChild(fill);
-      prow.appendChild(bar);
-      prow.appendChild(S.el("span", "x-ptext", reflow ? "重排中" :
-        (task.progress > 0 ? task.progress + "%" : "…")));
-      st.appendChild(prow);
+      pblock.appendChild(bar);
+      st.appendChild(pblock);
     } else if (task.status === "done") {
       var stamp = S.el("span", "x-stamp");
       stamp.appendChild(S.icon("check"));
       st.appendChild(stamp);
       var wrap = S.el("div");
       wrap.style.minWidth = "0";
-      wrap.appendChild(S.el("div", "x-done", reflow ? "已重排" : "已完成"));
+      wrap.appendChild(S.el("div", "x-done", "已完成"));
       var outName = task.output_path ? task.output_path.split(/[\\/]/).pop() : "";
       wrap.appendChild(S.el("div", "x-out", outName));
       st.appendChild(wrap);
@@ -206,7 +243,7 @@ window.Shudu = window.Shudu || {};
       var fw = S.el("div", "x-failwrap");
       var f1 = S.el("span", "x-fail");
       f1.appendChild(S.icon("alert-circle"));
-      f1.appendChild(document.createTextNode(reflow ? "重排失败" : "转换失败"));
+      f1.appendChild(document.createTextNode("转换失败"));
       fw.appendChild(f1);
       fw.appendChild(S.el("span", "x-reason", task.error || "转换失败"));
       if (task.error_detail) {
@@ -226,12 +263,7 @@ window.Shudu = window.Shudu || {};
     var acts = S.el("div", "x-acts");
     var busy = task && (task.status === "queued" || task.status === "converting");
     if (task && task.status === "done") {
-      var open = S.el("button", "x-mini", "打开文件夹");
-      open.type = "button";
-      open.insertBefore(S.icon("folder-open"), open.firstChild);
-      open.addEventListener("click", function () { S.openFolder(task.output_dir); });
-      acts.appendChild(open);
-      var openf = S.el("button", "x-mini", "打开文件");
+      var openf = S.el("button", "x-mini x-solidbtn", "打开文件");
       openf.type = "button";
       openf.title = "用系统默认程序打开 " + (task.output_path || "").split(/[\\/]/).pop();
       openf.addEventListener("click", function () {
@@ -242,15 +274,20 @@ window.Shudu = window.Shudu || {};
         }).catch(function (err) { if (!err.network) S.toast(err.message, "warn"); });
       });
       acts.appendChild(openf);
+      var open = S.el("button", "x-mini", "打开文件夹");
+      open.type = "button";
+      open.insertBefore(S.icon("folder-open"), open.firstChild);
+      open.addEventListener("click", function () { S.openFolder(task.output_dir); });
+      acts.appendChild(open);
     }
-    if (task && task.status === "failed" && task.kind !== "reflow") {
+    if (task && task.status === "failed") {
       var retry = S.el("button", "x-mini", "重试");
       retry.type = "button";
       retry.insertBefore(S.icon("rotate-ccw"), retry.firstChild);
       retry.addEventListener("click", function () { S.retryTask(upload.id, task.format_out, false); });
       acts.appendChild(retry);
     }
-    if (task && task.kind !== "reflow" && (task.status === "done" || task.status === "skipped" || task.status === "cancelled")) {
+    if (task && (task.status === "done" || task.status === "skipped" || task.status === "cancelled")) {
       var re = S.el("button", "x-mini", task.status === "done" ? "重新转换" : "重新转换");
       re.type = "button";
       re.title = "覆盖旧输出并重新转换";
@@ -258,7 +295,7 @@ window.Shudu = window.Shudu || {};
       acts.appendChild(re);
     }
     if (task && task.status === "converting") {
-      var cancel = S.el("button", "x-mini", "取消");
+      var cancel = S.el("button", "x-mini danger", "取消");
       cancel.type = "button";
       cancel.addEventListener("click", function () { S.cancelTask(task.id); });
       acts.appendChild(cancel);
@@ -324,8 +361,6 @@ window.Shudu = window.Shudu || {};
 
   // ── 对外导出 ──
   S.renderEngineBadge = renderEngineBadge;
-  S.renderK2Status = renderK2Status;
-  renderK2Status();
   S.renderFormatButtons = renderFormatButtons;
   S.renderAcceptHint = renderAcceptHint;
   S.renderList = renderList;
@@ -333,4 +368,10 @@ window.Shudu = window.Shudu || {};
   S.updateAction = updateAction;
   S.updateOverall = updateOverall;
   S.latestTaskOf = latestTaskOf;
+  S.updateStats = updateStats;
+  S.applyFilter = applyFilter;
+  S.initStatButtons = initStatButtons;
+
+  // 过滤按钮事件：脚本在 body 末尾加载，DOM 已就绪，直接绑定
+  initStatButtons();
 })(window.Shudu);

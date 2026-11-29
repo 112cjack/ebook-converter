@@ -8,9 +8,9 @@ window.Shudu = window.Shudu || {};
     rtf: "RTF", fb2: "FB2", odt: "ODT", htmlz: "HTMLZ",
   };
   S.SPINE = {
-    EPUB: "light-dark(#2E6E5E,#4E9382)", MOBI: "light-dark(#B0803A,#C99A55)",
-    PDF: "light-dark(#4A5560,#7C8794)", TXT: "light-dark(#8A8578,#A8A294)",
-    AZW3: "light-dark(#3E5C76,#6E8DA8)", DOCX: "light-dark(#7A5E8C,#A38BB4)",
+    EPUB: "var(--x-spine-epub)", MOBI: "var(--x-spine-mobi)",
+    PDF: "var(--x-spine-pdf)", TXT: "var(--x-spine-txt)",
+    AZW3: "var(--x-spine-azw3)", DOCX: "var(--x-spine-docx)",
   };
   S.COMMON_INPUTS = ["epub", "mobi", "azw3", "pdf", "txt", "docx"];
   S.COMMON_OUTPUTS = ["epub", "pdf", "txt", "mobi"];
@@ -20,6 +20,7 @@ window.Shudu = window.Shudu || {};
     guideShown: false, uploading: false, frozen: false, settings: {},
     preset: "default", watch: null, watchTimer: null, watchOpen: false,
     watchBrowseRow: null, browseTarget: "output",
+    ocrAvailable: false, ocrHintShown: false,
   };
   S.el = function (tag, cls, text) {
     var e = document.createElement(tag);

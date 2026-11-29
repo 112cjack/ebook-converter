@@ -77,13 +77,20 @@ window.Shudu = window.Shudu || {};
   }
 
   S.$("x-guidebtn").addEventListener("click", function () { S.$("x-guidedlg").showModal(); });
-  S.$("x-guideclose").addEventListener("click", function () { S.$("x-guidedlg").close(); });
-  S.$("x-guideok").addEventListener("click", function () { S.$("x-guidedlg").close(); });
+  S.$("x-guideclose").addEventListener("click", function () {
+    S.markGuideDismissed();  // 用户主动关过引导，之后不再自动弹（痛点2：降低打扰）
+    S.$("x-guidedlg").close();
+  });
+  S.$("x-guideok").addEventListener("click", function () {
+    S.markGuideDismissed();
+    S.$("x-guidedlg").close();
+  });
   S.$("x-guideset").addEventListener("click", function () {
     S.$("x-guidedlg").close();
     S.openSettings();
   });
   S.$("x-guideredetect").addEventListener("click", function () {
+    S.clearGuideDismissed();  // 手动重检测视为想看引导结论，清除一次性记忆
     S.state._announcedEngine = false;
     S.loadStatus();
   });

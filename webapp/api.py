@@ -22,6 +22,7 @@ from flask import Blueprint, current_app, jsonify, request
 
 import ebook_converter as ec
 from . import installer
+from . import ocr as ocr_mod
 from . import settings as settings_mod
 from . import tasks as tasks_mod
 from . import watcher as watcher_mod
@@ -124,7 +125,6 @@ def public_settings(data):
     return {
         "output_dir": data.get("output_dir", ""),
         "engine_path": data.get("engine_path", ""),
-        "k2pdfopt_path": data.get("k2pdfopt_path", ""),
         "upload_limit_mb": data.get("upload_limit_mb", settings_mod.DEFAULT_UPLOAD_LIMIT_MB),
     }
 
@@ -136,20 +136,13 @@ def get_status():
     return jsonify({
         "app": "书渡",
         "engine": engine_state(),
-        "k2pdfopt": _k2_state(),
+        "ocr": {"available": ocr_mod.ocr_available()},
         "output_formats": list(ec.OUTPUT_FORMATS),
         "conversion_presets": list(ec.CONVERSION_PRESETS.keys()),
         "input_extensions": sorted(ec.INPUT_EXTENSIONS),
         "settings": public_settings(data),
         "frozen": bool(getattr(sys, "frozen", False)),
     })
-
-
-def _k2_state():
-    base = current_app.extensions["base_dir"]
-    manual = _settings_data().get("k2pdfopt_path") or None
-    path = ec.resolve_k2pdfopt(base_dir=base, manual_path=manual)
-    return {"installed": path is not None, "path": str(path) if path else None}
 
 
 @bp.post("/api/upload")
@@ -218,38 +211,53 @@ def convert():
     return jsonify({"tasks": [public_task(t) for t in created]}), 201
 
 
-@bp.post("/api/reflow")
-def api_reflow():
-    data = request.get_json(silent=True) or {}
-    paths = data.get("paths")
-    if not isinstance(paths, list) or not paths:
+@bp.post("/api/ocr")
+def ocr_convert():
+    """为扫描版 PDF 创建 OCR 转 EPUB 任务（body: {"paths": [...], "output_dir"?}）。
+
+    仅接受已存在的 .pdf 绝对路径且落在 allowed_roots（监听目录 + 上传目录）内；
+    OCR 组件不可用时 409，路径校验失败 400；任务创建后由 worker 串行执行。
+    """
+    body = request.get_json(silent=True) or {}
+    requested = body.get("paths")
+    if not isinstance(requested, list) or not requested:
         return jsonify({"error": "paths 不能为空"}), 400
-    cleaned = []
-    for raw in paths:
-        try:
-            path = Path(raw)
-        except TypeError:
-            return jsonify({"error": f"仅支持绝对路径的 PDF：{raw}"}), 400
-        if not path.is_absolute() or path.suffix.lower() != ".pdf" or not path.is_file():
-            return jsonify({"error": f"仅支持存在的绝对路径 PDF：{raw}"}), 400
-        cleaned.append(path)
-    base = current_app.extensions["base_dir"]
-    raw_dir = str(data.get("output_dir") or _settings_data().get("output_dir") or "").strip()
-    out_dir = Path(raw_dir) if raw_dir else Path(base) / "converted"
+
+    if not ocr_mod.ocr_available():
+        return jsonify({"error": "OCR 组件不可用：本机未安装 PaddleOCR，"
+                                 "请使用源码版并安装 paddlepaddle 与 paddleocr"}), 409
+
+    manager = _manager()
+    # OCR 走监听通道式路径校验：允许监听目录与上传目录内的 PDF
+    roots = [Path(rule["folder"]) for rule in
+             _watcher().snapshot().get("rules", []) if rule.get("folder")]
+    roots.append(manager.upload_dir)
+
+    paths = []
+    for raw in requested:
+        path = Path(str(raw))
+        paths.append(path)
+    data = _settings_data()
+    raw_dir = str(body.get("output_dir") or data.get("output_dir") or "").strip()
+    if not raw_dir:
+        raw_dir = str(Path(current_app.extensions["base_dir"]) / "converted")
+    out_dir = Path(raw_dir)
     if not out_dir.is_absolute():
         return jsonify({"error": "输出目录必须是绝对路径"}), 400
-    manager = _manager()
-    watcher = _watcher()
-    allowed_roots = [manager.upload_dir, *manager.registered_dirs]
-    allowed_roots.extend(rule["folder"] for rule in watcher.snapshot()["rules"])
-    if any(not tasks_mod.path_under_roots(path, allowed_roots) for path in cleaned):
-        return jsonify({"error": "源文件不在允许的上传目录或监听目录内"}), 400
+    if _same_file(out_dir, manager.upload_dir):
+        return jsonify({"error": "输出目录不能使用程序的上传目录"}), 400
+
     try:
-        created = manager.create_reflow_tasks(cleaned, out_dir, allowed_roots=allowed_roots)
-    except tasks_mod.K2NotInstalledError as exc:
-        return jsonify({"error": str(exc), "k2pdfopt": _k2_state()}), 409
+        created = manager.create_ocr_tasks(paths, out_dir, allowed_roots=roots,
+                                           overwrite=bool(body.get("overwrite")))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not created:
+        return jsonify({"error": "所选文件未创建 OCR 任务"}), 400
+    # 目录通过校验即登记，open-folder 之后才能放行
     manager.registered_dirs.add(str(out_dir.resolve()))
-    return jsonify({"tasks": [public_task(task) for task in created]}), 201
+    log.info("提交 OCR 任务 %d 个（输出 %s）", len(created), out_dir)
+    return jsonify({"tasks": [public_task(t) for t in created]}), 201
 
 
 @bp.get("/api/tasks")
@@ -597,12 +605,6 @@ def post_settings():
         if value and not Path(value).is_file():
             return jsonify({"error": "指定的引擎文件不存在，请确认路径"}), 400
         data["engine_path"] = value
-
-    if "k2pdfopt_path" in body:
-        value = str(body["k2pdfopt_path"] or "").strip()
-        if value and (not Path(value).is_absolute() or not Path(value).is_file()):
-            return jsonify({"error": "必须指向存在的 k2pdfopt 可执行文件"}), 400
-        data["k2pdfopt_path"] = value
 
     if "upload_limit_mb" in body:
         try:

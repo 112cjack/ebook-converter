@@ -61,8 +61,7 @@ STATUS_SKIPPED = "skipped"
 STATUS_LABEL = {STATUS_OK: "成功", STATUS_FAILED: "失败", STATUS_SKIPPED: "跳过"}
 
 SCANNED_PDF_WARNING = (
-    "警告：疑似扫描版 PDF，文字层缺失，普通转换效果差。"
-    "已建议使用 k2pdfopt 重排生成 _k2opt.pdf，或保持原 PDF 阅读。"
+    "警告：疑似扫描版 PDF，文字层缺失，普通转换效果差，建议保持原 PDF 阅读。"
 )
 
 
@@ -83,43 +82,6 @@ def find_portable_engine(base):
         if child.is_dir() and candidate.is_file():
             return candidate
     return None
-
-
-K2PDFOPT_EXE = "k2pdfopt.exe"
-
-
-def find_k2pdfopt(base: Path) -> Path | None:
-    """在 base 下探测 k2pdfopt：engines/k2pdfopt/ 子目录或 engines/ 直下，再退 PATH。"""
-    portable = find_portable_k2pdfopt(base)
-    if portable is not None:
-        return portable
-    which = shutil.which("k2pdfopt")
-    return Path(which) if which else None
-
-
-def find_portable_k2pdfopt(base: Path) -> Path | None:
-    """仅探测程序目录中的便携版 k2pdfopt。"""
-    nested = base / "engines" / "k2pdfopt" / K2PDFOPT_EXE
-    if nested.is_file():
-        return nested
-    flat = base / "engines" / K2PDFOPT_EXE
-    if flat.is_file():
-        return flat
-    return None
-
-
-def resolve_k2pdfopt(base_dir=None, manual_path=None) -> Path | None:
-    """k2pdfopt 探测顺序：便携目录 → 手动路径 → PATH。返回 None 表示未安装。"""
-    base = Path(base_dir) if base_dir else Path.cwd()
-    portable = find_portable_k2pdfopt(base)
-    if portable is not None:
-        return portable
-    if manual_path:
-        manual = Path(manual_path)
-        if manual.is_file():
-            return manual
-    which = shutil.which("k2pdfopt")
-    return Path(which) if which else None
 
 
 def resolve_engine(base_dir=None, manual_path=None):
@@ -308,83 +270,6 @@ def convert_file(engine, src, dst, on_progress=None, cancel_check=None, options=
     if size < MIN_OUTPUT_BYTES:
         return _fail(dst, f"输出仅 {size} 字节，疑似转换失败")
     return STATUS_OK, f"{dst.name}（{size // 1024} KB）"
-
-
-REFLOW_TIMEOUT_SECONDS = 900
-REFLOW_MAX_OVERSIZE_FACTOR = 2
-REFLOW_OVERSIZE_FLOOR_BYTES = 150 * 1024 * 1024
-K2PDFOPT_DEVICE = "kp3"
-
-
-def reflow_pdf(engine, src, dst, on_progress=None, cancel_check=None, device=K2PDFOPT_DEVICE):
-    """用 k2pdfopt 重排扫描版 PDF：src 不动，产物写 dst（先 .partial 再改名）。"""
-    src, dst = Path(src), Path(dst)
-    if dst.exists():
-        return STATUS_SKIPPED, "输出已存在"
-    tmp = dst.with_suffix(".partial")  # k2pdfopt 对无 .pdf 后缀的 -o 会自动追加 .pdf，产物即 tmp + ".pdf"
-    produced = tmp.with_suffix(".partial.pdf")  # k2pdfopt 实际写出的文件名
-    for stale in (tmp, produced):
-        if stale.exists():
-            stale.unlink()
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [str(engine), "-ui-", "-x", "-dev", device, "-o", str(tmp), str(src)]
-    try:
-        proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8", errors="replace",
-        )
-    except OSError as exc:
-        return STATUS_FAILED, f"无法启动 k2pdfopt: {exc}"
-    try:
-        if on_progress is None and cancel_check is None:
-            try:
-                proc.communicate(timeout=REFLOW_TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.communicate(timeout=10)
-                produced.unlink(missing_ok=True)
-                return STATUS_FAILED, "重排超时"
-        else:
-            threads = [
-                threading.Thread(target=_drain, args=(proc.stdout, [], on_progress), daemon=True),
-                threading.Thread(target=_drain, args=(proc.stderr, [], None), daemon=True),
-            ]
-            for thread in threads:
-                thread.start()
-            deadline = time.monotonic() + REFLOW_TIMEOUT_SECONDS
-            while True:
-                try:
-                    proc.wait(timeout=1.0)
-                    break
-                except subprocess.TimeoutExpired:
-                    if cancel_check is not None and cancel_check():
-                        proc.kill()
-                        proc.communicate(timeout=10)
-                        produced.unlink(missing_ok=True)
-                        return STATUS_FAILED, "已取消"
-                    if time.monotonic() > deadline:
-                        proc.kill()
-                        proc.communicate(timeout=10)
-                        produced.unlink(missing_ok=True)
-                        return STATUS_FAILED, "重排超时"
-            for thread in threads:
-                thread.join(timeout=5)
-        if proc.returncode != 0:
-            produced.unlink(missing_ok=True)
-            return STATUS_FAILED, "k2pdfopt 重排失败（退出码非 0）"
-        if not produced.exists() or produced.stat().st_size < 1:
-            produced.unlink(missing_ok=True)
-            return STATUS_FAILED, "k2pdfopt 未产生输出文件"
-        src_size = src.stat().st_size
-        tmp_size = produced.stat().st_size
-        if tmp_size > REFLOW_MAX_OVERSIZE_FACTOR * src_size and tmp_size > REFLOW_OVERSIZE_FLOOR_BYTES:
-            produced.unlink(missing_ok=True)
-            return STATUS_FAILED, "重排输出体积异常，已放弃"
-        produced.replace(dst)
-        return STATUS_OK, f"{dst.name}（{dst.stat().st_size // 1024} KB）"
-    except OSError as exc:
-        produced.unlink(missing_ok=True)
-        return STATUS_FAILED, f"重排执行出错: {exc}"
 
 
 def run_conversion(src_folder, target_format, out_folder, engine=None,

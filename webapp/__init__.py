@@ -65,16 +65,6 @@ def make_engine_resolver(settings_data, base):
     return resolve
 
 
-def make_k2_resolver(settings_data, base):
-    """解析 k2pdfopt：便携版、手动指定路径、PATH。"""
-    def resolve():
-        return ec.resolve_k2pdfopt(
-            base_dir=base,
-            manual_path=settings_data.get("k2pdfopt_path") or None,
-        )
-    return resolve
-
-
 def make_auto_convert_handler(manager, settings_data, base):
     """监听自动转换：按源绝对路径建任务，不整文件读入/复制进 uploads。"""
     def convert(paths, fmt):
@@ -130,7 +120,7 @@ def create_app(base_dir=None, testing=False):
     app.extensions["engine_versions"] = {}
 
     manager = TaskManager(upload_dir, engine_resolver=make_engine_resolver(settings_data, base),
-                          k2_resolver=make_k2_resolver(settings_data, base), base_dir=base)
+                          base_dir=base)
     app.extensions["task_manager"] = manager
     watcher = FolderWatcher(settings_data,
                             auto_convert_handler=make_auto_convert_handler(manager, settings_data, base))

@@ -9,6 +9,18 @@ window.Shudu = window.Shudu || {};
     return !!(S.state.engine && S.state.engine.installed);
   }
 
+  // 引导弹窗一次性记忆：用户点过「完成/关闭」即写入 localStorage，之后不再自动弹
+  // （设置里的「重新检测引擎」会清除记忆，保证换引擎场景仍能看到引导）
+  function guideDismissed() {
+    try { return localStorage.getItem("guide_done") === "1"; } catch (e) { return false; }
+  }
+  function markGuideDismissed() {
+    try { localStorage.setItem("guide_done", "1"); } catch (e) { /* 隐私模式等 */ }
+  }
+  function clearGuideDismissed() {
+    try { localStorage.removeItem("guide_done"); } catch (e) { /* 忽略 */ }
+  }
+
   function loadStatus() {
     return S.api("/api/status").then(function (body) {
       S.state.engine = body.engine;
@@ -16,6 +28,8 @@ window.Shudu = window.Shudu || {};
       S.state.inputExtensions = body.input_extensions || [];
       S.state.settings = body.settings || {};
       S.state.frozen = !!body.frozen;
+      S.state.ocrAvailable = !!(body.ocr && body.ocr.available);
+      if (typeof S.renderOcrButtons === "function") S.renderOcrButtons();
       S.renderEngineBadge();
       S.renderFormatButtons();
       S.renderAcceptHint();
@@ -26,7 +40,7 @@ window.Shudu = window.Shudu || {};
             S.toast("Calibre 已就绪 · " + S.state.engine.version, "ok");
             S.state._announcedEngine = true;
           }
-        } else if (!S.state.guideShown) {
+        } else if (!S.state.guideShown && !S.guideDismissed()) {
           S.state.guideShown = true;
           S.$("x-guidedlg").showModal();
         }
@@ -55,6 +69,7 @@ window.Shudu = window.Shudu || {};
       if (S.state.wasBusy && !busy) onAllSettled();
       S.state.wasBusy = busy;
       S.renderList();
+      if (typeof S.renderOcrButtons === "function") S.renderOcrButtons();
       schedulePoll(busy ? 1000 : 3000);
     }).catch(function () {
       schedulePoll(3000);  // 服务未就绪或瞬时错误，稍后重试
@@ -88,6 +103,9 @@ window.Shudu = window.Shudu || {};
 
   // ── 对外导出 ──
   S.engineReady = engineReady;
+  S.guideDismissed = guideDismissed;
+  S.markGuideDismissed = markGuideDismissed;
+  S.clearGuideDismissed = clearGuideDismissed;
   S.loadStatus = loadStatus;
   S.refreshTasks = refreshTasks;
   S.schedulePoll = schedulePoll;
