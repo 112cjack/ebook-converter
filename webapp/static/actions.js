@@ -162,18 +162,6 @@ window.Shudu = window.Shudu || {};
     });
   }
 
-  // 每次 renderList 后调用：按状态可用性显隐 OCR 按钮（只动自家按钮，不碰其他样式）
-  function renderOcrButtons() {
-    Array.prototype.forEach.call(document.querySelectorAll("[data-ocr-upload]"), function (btn) {
-      var uploadId = btn.getAttribute("data-ocr-upload");
-      var upload = S.state.uploads.find(function (u) { return u.id === uploadId; });
-      var task = upload ? S.latestTaskOf(upload.id) : null;
-      var busy = task && (task.status === "queued" || task.status === "converting");
-      btn.hidden = !S.state.ocrAvailable || !!busy;
-    });
-    mountOcrButtons();
-  }
-
   function cancelTask(taskId) {
     S.api("/api/cancel", {
       method: "POST",
