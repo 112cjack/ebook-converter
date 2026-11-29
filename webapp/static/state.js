@@ -28,6 +28,8 @@ window.Shudu = window.Shudu || {};
       S.state.inputExtensions = body.input_extensions || [];
       S.state.settings = body.settings || {};
       S.state.frozen = !!body.frozen;
+      S.state.ocrAvailable = !!(body.ocr && body.ocr.available);
+      if (typeof S.renderOcrButtons === "function") S.renderOcrButtons();
       S.renderEngineBadge();
       S.renderFormatButtons();
       S.renderAcceptHint();
@@ -67,6 +69,7 @@ window.Shudu = window.Shudu || {};
       if (S.state.wasBusy && !busy) onAllSettled();
       S.state.wasBusy = busy;
       S.renderList();
+      if (typeof S.renderOcrButtons === "function") S.renderOcrButtons();
       schedulePoll(busy ? 1000 : 3000);
     }).catch(function () {
       schedulePoll(3000);  // 服务未就绪或瞬时错误，稍后重试

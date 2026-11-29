@@ -200,6 +200,10 @@ class OcrDependencyError(Exception):
     """OCR 依赖组件缺失（pymupdf/numpy/paddle 等）。"""
 
 
+class OcrLayoutError(Exception):
+    """版面预检不通过（双栏/空白/过糊），OCR 前置拦截。"""
+
+
 def _import_pymupdf():
     try:
         import pymupdf

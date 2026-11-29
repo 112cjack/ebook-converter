@@ -22,6 +22,7 @@ from flask import Blueprint, current_app, jsonify, request
 
 import ebook_converter as ec
 from . import installer
+from . import ocr as ocr_mod
 from . import settings as settings_mod
 from . import tasks as tasks_mod
 from . import watcher as watcher_mod
@@ -135,6 +136,7 @@ def get_status():
     return jsonify({
         "app": "书渡",
         "engine": engine_state(),
+        "ocr": {"available": ocr_mod.ocr_available()},
         "output_formats": list(ec.OUTPUT_FORMATS),
         "conversion_presets": list(ec.CONVERSION_PRESETS.keys()),
         "input_extensions": sorted(ec.INPUT_EXTENSIONS),
@@ -206,6 +208,55 @@ def convert():
         return jsonify({"error": str(exc)}), 400
     if not created:
         return jsonify({"error": "所选文件不存在或已移除"}), 400
+    return jsonify({"tasks": [public_task(t) for t in created]}), 201
+
+
+@bp.post("/api/ocr")
+def ocr_convert():
+    """为扫描版 PDF 创建 OCR 转 EPUB 任务（body: {"paths": [...], "output_dir"?}）。
+
+    仅接受已存在的 .pdf 绝对路径且落在 allowed_roots（监听目录 + 上传目录）内；
+    OCR 组件不可用时 409，路径校验失败 400；任务创建后由 worker 串行执行。
+    """
+    body = request.get_json(silent=True) or {}
+    requested = body.get("paths")
+    if not isinstance(requested, list) or not requested:
+        return jsonify({"error": "paths 不能为空"}), 400
+
+    if not ocr_mod.ocr_available():
+        return jsonify({"error": "OCR 组件不可用：本机未安装 PaddleOCR，"
+                                 "请使用源码版并安装 paddlepaddle 与 paddleocr"}), 409
+
+    manager = _manager()
+    # OCR 走监听通道式路径校验：允许监听目录与上传目录内的 PDF
+    roots = [Path(rule["folder"]) for rule in
+             _watcher().snapshot().get("rules", []) if rule.get("folder")]
+    roots.append(manager.upload_dir)
+
+    paths = []
+    for raw in requested:
+        path = Path(str(raw))
+        paths.append(path)
+    data = _settings_data()
+    raw_dir = str(body.get("output_dir") or data.get("output_dir") or "").strip()
+    if not raw_dir:
+        raw_dir = str(Path(current_app.extensions["base_dir"]) / "converted")
+    out_dir = Path(raw_dir)
+    if not out_dir.is_absolute():
+        return jsonify({"error": "输出目录必须是绝对路径"}), 400
+    if _same_file(out_dir, manager.upload_dir):
+        return jsonify({"error": "输出目录不能使用程序的上传目录"}), 400
+
+    try:
+        created = manager.create_ocr_tasks(paths, out_dir, allowed_roots=roots,
+                                           overwrite=bool(body.get("overwrite")))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not created:
+        return jsonify({"error": "所选文件未创建 OCR 任务"}), 400
+    # 目录通过校验即登记，open-folder 之后才能放行
+    manager.registered_dirs.add(str(out_dir.resolve()))
+    log.info("提交 OCR 任务 %d 个（输出 %s）", len(created), out_dir)
     return jsonify({"tasks": [public_task(t) for t in created]}), 201
 
 

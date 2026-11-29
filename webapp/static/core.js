@@ -20,6 +20,7 @@ window.Shudu = window.Shudu || {};
     guideShown: false, uploading: false, frozen: false, settings: {},
     preset: "default", watch: null, watchTimer: null, watchOpen: false,
     watchBrowseRow: null, browseTarget: "output",
+    ocrAvailable: false, ocrHintShown: false,
   };
   S.el = function (tag, cls, text) {
     var e = document.createElement(tag);
