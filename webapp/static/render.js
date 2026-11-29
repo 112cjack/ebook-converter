@@ -209,7 +209,7 @@ window.Shudu = window.Shudu || {};
       var ptop = S.el("div", "x-ptop");
       var stage = S.el("span", "x-pstage",
         task.progress > 0 ? "正在转换 " + task.progress + "%" : "正在转换…");
-      var pct = S.el("span", "x-peta", task.progress > 0 ? task.progress + "%" : "…");
+      var pct = S.el("span", "x-peta", "");
       ptop.appendChild(stage);
       ptop.appendChild(pct);
       pblock.appendChild(ptop);
