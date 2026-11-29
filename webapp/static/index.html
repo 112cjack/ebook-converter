@@ -37,9 +37,8 @@
   </div>
   <div class="x-topright">
     <div class="x-themes" role="group" aria-label="颜色风格">
-      <button class="x-theme is-on" type="button" data-theme="night"><span class="x-swatch" style="background:#191512" aria-hidden="true"></span>夜读</button>
-      <button class="x-theme" type="button" data-theme="kindle"><span class="x-swatch" style="background:#D6D4CC" aria-hidden="true"></span>Kindle·纸白</button>
-      <button class="x-theme" type="button" data-theme="kindledark"><span class="x-swatch" style="background:#141311" aria-hidden="true"></span>Kindle·墨夜</button>
+      <button class="x-theme is-on" type="button" data-theme="paper"><span class="x-swatch" style="background:#F7F4ED" aria-hidden="true"></span>晨读</button>
+      <button class="x-theme" type="button" data-theme="kindledark"><span class="x-swatch" style="background:#141311" aria-hidden="true"></span>墨夜</button>
       <button class="x-theme" type="button" data-theme="santi"><span class="x-swatch" style="background:#0A0E17" aria-hidden="true"></span>三体</button>
     </div>
     <span class="x-cal" id="x-cal" title=""><span class="x-dot" aria-hidden="true"></span><span id="x-caltext">正在检测 Calibre…</span></span>
@@ -48,8 +47,11 @@
   </div>
 </header>
 
-<div class="x-guide" id="x-guide" hidden>
-  <span class="x-guidetext">未检测到 Calibre 转换引擎，暂时无法转换。</span>
+<div class="x-guide" id="x-guide" hidden role="status">
+  <svg class="ic" aria-hidden="true"><use href="#i-alert-circle"/></svg>
+  <span class="x-guidetext">未检测到 Calibre 转换引擎，暂时无法转换。
+    <span class="x-guidehint">推荐下载便携版引擎到程序目录（约 80MB），不写系统目录；也可以用 winget 安装标准版。</span>
+  </span>
   <button class="x-btn" id="x-guidebtn" type="button">查看安装引导</button>
 </div>
 
@@ -64,52 +66,72 @@
   <div class="x-watchlist" id="x-watchlist" hidden></div>
 </div>
 
-<main class="x-main">
-  <section class="x-drop" id="x-drop" aria-label="文件导入区">
-    <div class="x-quoteline" id="x-quote" aria-hidden="true"></div>
-    <svg class="x-dropicon" aria-hidden="true"><use href="#i-book-open"/></svg>
-    <div class="x-droptitle">拖拽电子书文件到此处</div>
-    <div class="x-dropsub">或</div>
-    <div class="x-droprow">
-      <label class="x-btn" for="x-file">选择文件</label>
-      <input type="file" id="x-file" class="x-sr" multiple>
-      <span class="x-uploading" id="x-uploading" hidden>正在上传…</span>
-    </div>
-    <div class="x-fmts" id="x-fmts">正在加载支持的格式…</div>
-  </section>
+<main class="x-layout">
+  <aside class="x-sidebar">
+    <section class="x-drop" id="x-drop" aria-label="文件导入区">
+      <div class="x-quoteline" id="x-quote" aria-hidden="true"></div>
+      <svg class="x-dropicon" aria-hidden="true"><use href="#i-book-open"/></svg>
+      <div class="x-droptitle">拖拽电子书文件到此处</div>
+      <div class="x-dropsub">或</div>
+      <div class="x-droprow">
+        <label class="x-btn" for="x-file">选择文件</label>
+        <input type="file" id="x-file" class="x-sr" multiple>
+        <span class="x-uploading" id="x-uploading" hidden>正在上传…</span>
+      </div>
+      <div class="x-fmts" id="x-fmts">正在加载支持的格式…</div>
+    </section>
 
-  <div class="x-listhead">
-    <span class="x-listtitle">转换列表<span id="x-count"></span></span>
-    <button class="x-linkbtn" id="x-clear" type="button">清空列表</button>
-  </div>
-  <div id="x-list"></div>
-  <div class="x-empty" id="x-empty">还没有文件。拖拽导入，或点击上面「选择文件」开始。</div>
-</main>
-
-<div class="x-action">
-  <div class="x-fmtgroup">
-      <span class="x-fmtlabel" id="x-fmtlabel">输出格式</span>
-      <div class="x-presetsel">
-        <span class="x-fmtlabel">阅读设备</span>
+    <section class="x-sidecard" aria-label="转换设置">
+      <h2 class="x-sidehead">转换设置</h2>
+      <div class="x-fieldrow">
+        <span class="x-fieldlabel" id="x-fmtlabel">输出格式</span>
+        <div class="x-seg" id="x-seg" role="group" aria-labelledby="x-fmtlabel"></div>
+      </div>
+      <div class="x-fieldrow">
+        <label class="x-fieldlabel" for="x-preset">阅读设备优化</label>
         <select class="x-input" id="x-preset" aria-label="阅读设备优化">
           <option value="default">自动</option>
           <option value="kindle">Kindle</option>
           <option value="eink">电子墨水屏</option>
         </select>
       </div>
-      <div class="x-seg" id="x-seg" role="group" aria-labelledby="x-fmtlabel"></div>
-    <div class="x-helper" id="x-helper">请先选择输出格式</div>
-    <div class="x-helper" id="x-outdir-hint" title="转换结果将保存到此处">将输出到：<span id="x-outdir-text">默认目录</span> <button class="x-linkbtn" id="x-browsebtn" type="button">选择目录</button></div>
-  </div>
-  <div class="x-run">
-    <div class="x-oprog" aria-hidden="true">
-      <div class="x-obar"><div class="x-ofill" id="x-ofill" style="width:0%"></div></div>
-      <span class="x-otext" id="x-otext">0/0</span>
+      <div class="x-fieldrow">
+        <span class="x-fieldlabel">输出目录</span>
+        <div class="x-outdirline" id="x-outdir-hint" title="转换结果将保存到此处">
+          <svg class="ic" style="width:13px;height:13px" aria-hidden="true"><use href="#i-folder-open"/></svg>
+          <code id="x-outdir-text">默认目录</code>
+          <button class="x-linkbtn" id="x-browsebtn" type="button">更改</button>
+        </div>
+      </div>
+      <div class="x-runrow">
+        <button class="x-primary x-go" id="x-go" type="button" disabled>开始转换</button>
+      </div>
+      <div class="x-ometarow" aria-hidden="true">
+        <div class="x-oprog">
+          <div class="x-obar"><div class="x-ofill" id="x-ofill" style="width:0%"></div></div>
+          <span class="x-otext" id="x-otext">0/0</span>
+        </div>
+        <button class="x-btn x-btnsm" id="x-openout" type="button" hidden><svg class="ic"><use href="#i-folder-open"/></svg>打开输出文件夹</button>
+      </div>
+      <div class="x-helper" id="x-helper">请先选择输出格式</div>
+    </section>
+  </aside>
+
+  <section class="x-tasks" aria-label="转换列表">
+    <div class="x-listhead">
+      <span class="x-listtitle">转换列表<span id="x-count"></span></span>
+      <button class="x-linkbtn" id="x-clear" type="button">清空列表</button>
     </div>
-    <button class="x-btn" id="x-openout" type="button" hidden><svg class="ic"><use href="#i-folder-open"/></svg>打开输出文件夹</button>
-    <button class="x-primary" id="x-go" type="button" disabled>开始转换</button>
-  </div>
-</div>
+    <div class="x-statline" id="x-statline" role="group" aria-label="任务统计过滤">
+      <button class="x-stat" type="button" data-f="all" aria-pressed="true">全部<b></b></button>
+      <button class="x-stat" type="button" data-f="run" aria-pressed="false">进行中<b></b></button>
+      <button class="x-stat" type="button" data-f="done" aria-pressed="false">已完成<b></b></button>
+      <button class="x-stat" type="button" data-f="fail" aria-pressed="false">失败<b></b></button>
+    </div>
+    <div id="x-list"></div>
+    <div class="x-empty" id="x-empty">还没有文件。从左侧拖拽导入，或点「选择文件」开始。</div>
+  </section>
+</main>
 
 <div class="x-toasts" id="x-toasts"></div>
 <div class="x-sr" aria-live="polite" id="x-live"></div>
@@ -178,8 +200,8 @@
     <span class="x-dlgtitle" id="x-introtitle">欢迎使用书渡</span>
   </div>
   <div class="x-dlgbody">
-    <div class="x-introstep"><span class="x-intronum">1</span><span><b>导入</b>　把电子书拖到页面中间的虚线框，或点「选择文件」，一次可以选多个</span></div>
-    <div class="x-introstep"><span class="x-intronum">2</span><span><b>选择</b>　在底部选输出格式；有需要再挑「阅读设备」优化排版</span></div>
+    <div class="x-introstep"><span class="x-intronum">1</span><span><b>导入</b>　把电子书拖到左侧虚线框，或点「选择文件」，一次可以选多个</span></div>
+    <div class="x-introstep"><span class="x-intronum">2</span><span><b>选择</b>　在左侧选输出格式；有需要再挑「阅读设备」优化排版</span></div>
     <div class="x-introstep"><span class="x-intronum">3</span><span><b>转换</b>　点「开始转换」，完成后可直接打开文件或输出文件夹</span></div>
     <p class="x-hint">进阶：设置里可以开启「文件夹监听」（自动检查文件夹格式并一键转换），顶栏可切换三套配色主题。</p>
   </div>

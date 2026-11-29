@@ -74,6 +74,74 @@ window.Shudu = window.Shudu || {};
     return found;
   }
 
+  // 状态 → 过滤分类：queued/converting→run，done→done，failed→fail，其余→none
+  function taskStatusClass(task) {
+    if (!task) return "none";
+    if (task.status === "queued" || task.status === "converting") return "run";
+    if (task.status === "done") return "done";
+    if (task.status === "failed") return "fail";
+    return "none";
+  }
+
+  // ── 统计过滤 chips ──
+  // curFilter: all/run/done/fail；applyFilter 按 .x-row[data-st] 过滤可见性。
+  // 行分类为 none（无任务/跳过/取消）只在「全部」显示，不计入任何计数。
+  var curFilter = "all";
+
+  function updateStats(visible) {
+    var counts = { run: 0, done: 0, fail: 0 };
+    visible.forEach(function (u) {
+      var c = taskStatusClass(latestTaskOf(u.id));
+      if (counts[c] != null) counts[c]++;
+    });
+    Array.prototype.forEach.call(document.querySelectorAll(".x-stat"), function (b) {
+      var f = b.getAttribute("data-f");
+      var num = counts[f];
+      var label = b.getAttribute("data-label") || b.firstChild.textContent;
+      b.setAttribute("data-label", label);
+      var bold = b.querySelector("b");
+      if (bold) bold.textContent = num ? String(num) : "";
+    });
+    applyFilter(curFilter);
+  }
+
+  function applyFilter(f) {
+    curFilter = f;
+    var rows = document.querySelectorAll("#x-list > .x-row");
+    var shown = 0;
+    Array.prototype.forEach.call(rows, function (r) {
+      var st = r.getAttribute("data-st") || "none";
+      var hit = f === "all" || st === f;
+      r.hidden = !hit;
+      if (hit) shown++;
+    });
+    var total = document.querySelectorAll("#x-list > .x-row").length;
+    var empty = S.$("x-empty");
+    // 过滤后无可见行但列表非空 → 显示提示（复用空态文案会误导，用计数行说明）
+    if (total && !shown && empty) {
+      empty.hidden = false;
+      empty.setAttribute("data-filtered", "1");
+      empty.textContent = "没有符合筛选条件的任务。";
+    } else if (empty) {
+      empty.hidden = !!total;
+      if (empty.getAttribute("data-filtered")) {
+        empty.removeAttribute("data-filtered");
+        empty.textContent = "还没有文件。从左侧拖拽导入，或点「选择文件」开始。";
+      }
+    }
+  }
+
+  function initStatButtons() {
+    Array.prototype.forEach.call(document.querySelectorAll(".x-stat"), function (b) {
+      b.addEventListener("click", function () {
+        Array.prototype.forEach.call(document.querySelectorAll(".x-stat"), function (x) {
+          x.setAttribute("aria-pressed", x === b ? "true" : "false");
+        });
+        applyFilter(b.getAttribute("data-f") || "all");
+      });
+    });
+  }
+
   function renderList() {
     var list = S.$("x-list");
     list.textContent = "";
@@ -84,14 +152,19 @@ window.Shudu = window.Shudu || {};
 
     var n = visible.length;
     S.$("x-count").textContent = n ? "（" + n + "）" : "";
-    S.$("x-empty").style.display = n ? "none" : "";
+    S.$("x-empty").hidden = !!n;
     S.$("x-clear").disabled = !n || S.state.uploading;
+    S.updateStats(visible);
     updateAction();
     updateOverall();
   }
 
   function renderRow(upload, task) {
     var row = S.el("div", "x-row");
+    var cls = taskStatusClass(task);
+    row.dataset.st = cls;
+    if (task && task.status === "converting") row.classList.add("is-running");
+    if (task && task.status === "failed") row.classList.add("is-fail");
 
     var spine = S.el("span", "x-spine");
     spine.style.background = S.SPINE[S.fmtLabel(upload.format)] || S.SPINE.TXT;
@@ -132,15 +205,20 @@ window.Shudu = window.Shudu || {};
     if (!task || task.status === "queued") {
       st.appendChild(S.el("span", "x-badge", task ? task.status_label : "等待"));
     } else if (task.status === "converting") {
-      var prow = S.el("div", "x-prow");
+      var pblock = S.el("div", "x-pblock");
+      var ptop = S.el("div", "x-ptop");
+      var stage = S.el("span", "x-pstage",
+        task.progress > 0 ? "正在转换 " + task.progress + "%" : "正在转换…");
+      var pct = S.el("span", "x-peta", task.progress > 0 ? task.progress + "%" : "…");
+      ptop.appendChild(stage);
+      ptop.appendChild(pct);
+      pblock.appendChild(ptop);
       var bar = S.el("div", "x-pbar");
       var fill = S.el("div", "x-pfill" + (task.progress > 0 ? "" : " is-indet"));
       fill.style.width = task.progress > 0 ? task.progress + "%" : "";
       bar.appendChild(fill);
-      prow.appendChild(bar);
-      prow.appendChild(S.el("span", "x-ptext",
-        task.progress > 0 ? task.progress + "%" : "…"));
-      st.appendChild(prow);
+      pblock.appendChild(bar);
+      st.appendChild(pblock);
     } else if (task.status === "done") {
       var stamp = S.el("span", "x-stamp");
       stamp.appendChild(S.icon("check"));
@@ -185,12 +263,7 @@ window.Shudu = window.Shudu || {};
     var acts = S.el("div", "x-acts");
     var busy = task && (task.status === "queued" || task.status === "converting");
     if (task && task.status === "done") {
-      var open = S.el("button", "x-mini", "打开文件夹");
-      open.type = "button";
-      open.insertBefore(S.icon("folder-open"), open.firstChild);
-      open.addEventListener("click", function () { S.openFolder(task.output_dir); });
-      acts.appendChild(open);
-      var openf = S.el("button", "x-mini", "打开文件");
+      var openf = S.el("button", "x-mini x-solidbtn", "打开文件");
       openf.type = "button";
       openf.title = "用系统默认程序打开 " + (task.output_path || "").split(/[\\/]/).pop();
       openf.addEventListener("click", function () {
@@ -201,6 +274,11 @@ window.Shudu = window.Shudu || {};
         }).catch(function (err) { if (!err.network) S.toast(err.message, "warn"); });
       });
       acts.appendChild(openf);
+      var open = S.el("button", "x-mini", "打开文件夹");
+      open.type = "button";
+      open.insertBefore(S.icon("folder-open"), open.firstChild);
+      open.addEventListener("click", function () { S.openFolder(task.output_dir); });
+      acts.appendChild(open);
     }
     if (task && task.status === "failed") {
       var retry = S.el("button", "x-mini", "重试");
@@ -217,7 +295,7 @@ window.Shudu = window.Shudu || {};
       acts.appendChild(re);
     }
     if (task && task.status === "converting") {
-      var cancel = S.el("button", "x-mini", "取消");
+      var cancel = S.el("button", "x-mini danger", "取消");
       cancel.type = "button";
       cancel.addEventListener("click", function () { S.cancelTask(task.id); });
       acts.appendChild(cancel);
@@ -290,4 +368,10 @@ window.Shudu = window.Shudu || {};
   S.updateAction = updateAction;
   S.updateOverall = updateOverall;
   S.latestTaskOf = latestTaskOf;
+  S.updateStats = updateStats;
+  S.applyFilter = applyFilter;
+  S.initStatButtons = initStatButtons;
+
+  // 过滤按钮事件：脚本在 body 末尾加载，DOM 已就绪，直接绑定
+  initStatButtons();
 })(window.Shudu);
