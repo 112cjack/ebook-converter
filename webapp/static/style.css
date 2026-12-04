@@ -28,7 +28,11 @@
   --x-shadow: 0 1px 2px rgba(38,35,28,.05), 0 6px 24px rgba(38,35,28,.07);
   --x-shadow-lift: 0 2px 4px rgba(38,35,28,.06), 0 10px 32px rgba(38,35,28,.10);
   --x-grain: 0;
-  --x-texture: radial-gradient(120% 100% at 50% 0%, rgba(38,35,28,0) 60%, rgba(38,35,28,.05) 100%);
+  --x-texture:
+    linear-gradient(180deg, rgba(247, 243, 233, .25) 0%, rgba(247, 243, 233, .12) 45%, rgba(247, 243, 233, .2) 100%),
+    url("img/paper.jpg?v=2"),
+    radial-gradient(120% 100% at 50% 0%, rgba(38,35,28,0) 60%, rgba(38,35,28,.05) 100%);
+  background-size: auto, cover, auto;
   --x-serif: "Kaiti SC", KaiTi, STKaiti, serif;
   --x-mono: "Cascadia Mono", Consolas, "Courier New", monospace;
   --x-spine-epub: #4E9382; --x-spine-mobi: #C99A55; --x-spine-pdf: #7C8794;
@@ -61,6 +65,8 @@
   --x-toastshadow: rgba(0, 0, 0, .5);
   --x-grain: .3;
   --x-texture:
+    linear-gradient(180deg, rgba(10, 8, 5, .78) 0%, rgba(10, 8, 5, .62) 45%, rgba(10, 8, 5, .8) 100%),
+    url("img/night.jpg?v=2"),
     radial-gradient(120% 100% at 50% 0%, rgba(0, 0, 0, 0) 55%, rgba(0, 0, 0, .5) 100%);
 }
 :root[data-theme="santi"]{
@@ -87,6 +93,8 @@
   --x-toastshadow: rgba(0, 0, 0, .5);
   --x-grain: .28;
   --x-texture:
+    linear-gradient(180deg, rgba(6, 9, 18, .82) 0%, rgba(6, 9, 18, .68) 45%, rgba(6, 9, 18, .84) 100%),
+    url("img/santi.jpg?v=2"),
     radial-gradient(120% 100% at 50% 0%, rgba(2, 4, 10, 0) 55%, rgba(2, 4, 10, .6) 100%),
     repeating-linear-gradient(0deg, rgba(215, 223, 239, .04) 0 1px, transparent 1px 56px),
     repeating-linear-gradient(90deg, rgba(215, 223, 239, .04) 0 1px, transparent 1px 56px),
@@ -104,13 +112,19 @@
 }
 
 /* 背景：纹理 + 颗粒两层，垫在内容之下（负 z 序）。场景画已随纸白改版移除。 */
+/* 注意：body 背景必须保持 transparent，否则不透明底色会盖住 z-index:-1 的图片层 */
 .x-scenebg{ display: none; }
 .x-texbg, .x-grain{
   position: fixed; inset: 0; pointer-events: none;
 }
 .x-texbg{
-  z-index: -1;
+  z-index: -2;
+  background-color: var(--x-paper);
   background-image: var(--x-texture);
+  background-size: auto, cover, auto;
+  background-position: center, center, center;
+  background-attachment: fixed;
+  background-repeat: no-repeat;
 }
 .x-grain{
   z-index: -1;
@@ -123,7 +137,7 @@
 body{
   margin: 0; min-height: 100vh; display: flex; flex-direction: column;
   font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-  font-size: 14px; line-height: 1.55; color: var(--x-ink); background: var(--x-paper);
+  font-size: 14px; line-height: 1.55; color: var(--x-ink); background: transparent;
 }
 *{ box-sizing: border-box; }
 :focus-visible{ outline: 2px solid var(--x-seal); outline-offset: 2px; border-radius: 4px; }
