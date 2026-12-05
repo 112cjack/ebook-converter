@@ -371,7 +371,7 @@ body{
 /* 任务行卡 */
 .x-row{
   display: grid;
-  grid-template-columns: 4px minmax(0, 1fr) auto;
+  grid-template-columns: 4px minmax(0, 1fr) auto minmax(0, auto) auto;
   gap: 0 14px; align-items: center;
   background: var(--x-surface);
   border: 1px solid var(--x-line); border-radius: 10px;
@@ -392,7 +392,7 @@ body{
   border: 1px solid var(--x-line); color: var(--x-muted); background: var(--x-paper);
 }
 .x-chip-to{ border-color: var(--x-seal); color: var(--x-seal); background: transparent; }
-.x-status{ display: flex; align-items: center; gap: 14px; min-width: 0; font-size: 13px; }
+.x-status{ display: flex; align-items: center; gap: 14px; min-width: 0; font-size: 13px; flex-wrap: wrap; }
 .x-badge{
   font-size: 12px; color: var(--x-muted);
   border: 1px solid var(--x-line); border-radius: 999px; padding: 3px 12px;
@@ -624,9 +624,14 @@ body{
   .x-sidebar{ position: static; }
   .x-guide, .x-watchcard{ width: calc(100% - 40px); }
   .x-layout{ padding: 20px 20px 32px; }
+  /* 任务行：中宽屏允许状态/操作折行，避免隐式列溢出重叠 */
+  .x-row{ row-gap: 8px; }
+  .x-status{ grid-column: 2 / 5; grid-row: 2; }
+  .x-acts{ grid-column: 3 / 6; grid-row: 1; justify-self: end; }
 }
 @media (max-width: 680px){
   .x-row{ grid-template-columns: 4px 1fr auto; }
+  .x-pair{ display: none; }
   .x-status{ grid-column: 2 / 4; grid-row: 2; }
   .x-acts{ grid-column: 3; grid-row: 1; }
   .x-cal{ display: none; }
