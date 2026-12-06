@@ -10,6 +10,7 @@ cd /d "%~dp0"
 python -m PyInstaller --onefile --name "书渡" ^
   --add-data "webapp\static;webapp\static" ^
   --hidden-import "webapp.tasks" ^
+  --icon "webapp\static\img\book.ico" ^
   --noconfirm ^
   run_webapp.py
 
