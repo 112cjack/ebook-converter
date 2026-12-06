@@ -1437,6 +1437,16 @@ class TestStatusAndPages:
         assert 'accept=".exe' in html
         assert "calibre-ebook.com/download" in html
 
+    def test_index_links_favicon(self, client):
+        """页面声明 favicon，且该图标可被静态路由取到（多尺寸 ICO）。"""
+        html = client.get("/").data.decode("utf-8")
+        assert '<link rel="icon" href="img/book.ico">' in html
+
+        icon = client.get("/img/book.ico")
+        assert icon.status_code == 200
+        assert icon.data[:4] == b"\x00\x00\x01\x00"  # ICO 魔数
+        assert len(icon.data) > 8192  # 多尺寸内嵌，不会是小占位图
+
     def test_unknown_api_returns_json_404(self, client):
         resp = client.get("/api/unknown")
         assert resp.status_code == 404
