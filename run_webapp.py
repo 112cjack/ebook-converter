@@ -37,25 +37,36 @@ class _WindowApi:
     前端用法（pywebview 注入全局对象 window.pywebview）：
       window.pywebview.api.minimize()
       window.pywebview.api.toggle_maximize()
+      window.pywebview.api.is_maximized()   # 返回 bool（Promise）
       window.pywebview.api.close_window()
     拖拽：给页面顶部标题区元素加 class="pywebview-drag-region"。
+
+    注意：pywebview 调用 js_api 方法时会附带额外参数，所有方法必须兼容 *args。
     """
 
-    def minimize(self):
+    def __init__(self):
+        self._max = False  # 自持最大化状态（pywebview Window 无公开只读属性）
+
+    def minimize(self, *args):
         import webview
         if webview.windows:
             webview.windows[0].minimize()
 
-    def toggle_maximize(self):
+    def toggle_maximize(self, *args):
         import webview
         if webview.windows:
             win = webview.windows[0]
-            if getattr(win, "maximized", False) if hasattr(win, "maximized") else False:
+            if self._max:
                 win.restore()
+                self._max = False
             else:
                 win.maximize()
+                self._max = True
 
-    def close_window(self):
+    def is_maximized(self, *args):
+        return self._max
+
+    def close_window(self, *args):
         import webview
         if webview.windows:
             webview.windows[0].destroy()
