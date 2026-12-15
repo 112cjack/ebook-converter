@@ -31,6 +31,36 @@ def _serve_bg(app, port):
     serve(app, port)
 
 
+class _WindowApi:
+    """暴露给页面 JS 的窗口控制 API（半无边框模式：隐藏标题栏，保留边框）。
+
+    前端用法（pywebview 注入全局对象 window.pywebview）：
+      window.pywebview.api.minimize()
+      window.pywebview.api.toggle_maximize()
+      window.pywebview.api.close_window()
+    拖拽：给页面顶部标题区元素加 class="pywebview-drag-region"。
+    """
+
+    def minimize(self):
+        import webview
+        if webview.windows:
+            webview.windows[0].minimize()
+
+    def toggle_maximize(self):
+        import webview
+        if webview.windows:
+            win = webview.windows[0]
+            if getattr(win, "maximized", False) if hasattr(win, "maximized") else False:
+                win.restore()
+            else:
+                win.maximize()
+
+    def close_window(self):
+        import webview
+        if webview.windows:
+            webview.windows[0].destroy()
+
+
 def main():
     from webapp.app import create_app, find_free_port, DEFAULT_PORT, PORT_TRIES
 
@@ -58,6 +88,8 @@ def main():
                 url,
                 width=1280, height=860,
                 min_size=(980, 640),
+                frameless=True,
+                js_api=_WindowApi(),
             )
             webview.start(gui="edgechromium")
             print("窗口已关闭，程序退出。")
