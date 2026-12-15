@@ -1,10 +1,81 @@
 # -*- coding: utf-8 -*-
-"""PyInstaller 打包入口：`python run_webapp.py` 等价于 `python -m webapp.app`。
+"""PyInstaller 打包入口。
 
-打包命令见 build_exe.bat；Calibre 本体不打包，运行时自动探测并引导安装。
+桌面模式（默认）：用 pywebview 开一个专属应用窗口（无地址栏、无控制台），
+关窗即退出程序。Calibre 本体不打包，运行时自动探测并引导安装。
+
+回退链：pywebview 不可用 → 系统默认浏览器打开（原行为）。
 """
 
-from webapp.app import main
+import threading
+import time
+import urllib.request
+
+
+def _wait_http(port, timeout=10.0):
+    """轮询直到本机 HTTP 服务可达，返回 True/False。"""
+    url = f"http://127.0.0.1:{port}/"
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=1.0):
+                return True
+        except Exception:
+            time.sleep(0.15)
+    return False
+
+
+def _serve_bg(app, port):
+    """窗口模式：HTTP 服务在后台线程常驻（waitress 阻塞直至进程退出）。"""
+    from webapp.app import serve
+    serve(app, port)
+
+
+def main():
+    from webapp.app import create_app, find_free_port, DEFAULT_PORT, PORT_TRIES
+
+    app = create_app()
+    port = find_free_port()
+    if port is None:
+        print(f"错误：端口 {DEFAULT_PORT}~{DEFAULT_PORT + PORT_TRIES - 1} 均被占用，无法启动。")
+        return 1
+    url = f"http://127.0.0.1:{port}"
+
+    # 先试桌面窗口模式（pywebview）
+    try:
+        import webview
+    except ImportError:
+        webview = None
+
+    if webview is not None:
+        threading.Thread(target=_serve_bg, args=(app, port), daemon=True).start()
+        if _wait_http(port):
+            print("=== 书渡 · 本地电子书转换 ===")
+            print(f"服务地址: {url}  （仅本机访问，不监听局域网）")
+            print("已进入桌面窗口模式；关闭窗口即退出程序；转换过程中请勿关闭窗口。")
+            webview.create_window(
+                "书渡 · 本地电子书转换",
+                url,
+                width=1280, height=860,
+                min_size=(980, 640),
+            )
+            webview.start(gui="edgechromium")
+            print("窗口已关闭，程序退出。")
+            return 0
+        print("服务启动失败，回退到浏览器模式。")
+
+    # 回退：浏览器模式（原行为）
+    import webbrowser
+    from webapp.app import serve
+    print("=== 书渡 · 本地电子书转换 ===")
+    print(f"服务地址: {url}  （仅本机访问，不监听局域网）")
+    print("浏览器未自动打开时，请手动复制上面的地址到浏览器。")
+    print("关闭本窗口即退出程序；转换过程中请勿关闭。")
+    threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+    server = serve(app, port)
+    print(f"服务已停止（{server}）")
+    return 0
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
