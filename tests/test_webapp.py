@@ -1452,6 +1452,28 @@ class TestStatusAndPages:
         assert resp.status_code == 404
         assert resp.get_json()["error"] == "接口不存在"
 
+    def test_theme_switch_uses_view_transition_with_fallback(self, client):
+        """主题切换走 View Transitions，且在宿主不支持时同步降级。
+
+        桌面版跑在 WebView2 专属窗口里，DevTools 默认关闭，回归只能靠静态锚点：
+        一旦过渡在宿主端被整个抹掉，这几行是唯一能提前报警的地方。
+        """
+        js = client.get("/theme.js").data.decode("utf-8")
+        assert "startViewTransition" in js
+        # 降级链：不支持 API 或用户要求减少动态效果时，必须仍然完成换色
+        assert "prefers-reduced-motion" in js
+        assert "paintTheme" in js
+        # 换色本体（改 data-theme / 按钮选中态 / 诗句）不能因过渡改造而丢失
+        assert 'setAttribute("data-theme"' in js
+        assert "localStorage.setItem" in js
+
+    def test_style_declares_view_transition_and_reduced_motion(self, client):
+        """过渡样式必须存在，且被 prefers-reduced-motion 兜底关闭。"""
+        css = client.get("/style.css").data.decode("utf-8")
+        assert "::view-transition-old(root)" in css
+        assert "::view-transition-new(root)" in css
+        assert "prefers-reduced-motion" in css
+
 
 # ── OCR 通道（V1.6 第二步）──
 
