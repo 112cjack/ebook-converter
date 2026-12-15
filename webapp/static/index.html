@@ -21,9 +21,12 @@
   <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 3v5h5"/><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/><path d="M12 7v5l4 2"/></symbol>
   <symbol id="i-sliders" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></symbol>
   <symbol id="i-rotate-ccw" viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></symbol>
+  <symbol id="i-win-min" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"/></symbol>
+  <symbol id="i-win-max" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1.5"/></symbol>
+  <symbol id="i-win-restore" viewBox="0 0 24 24"><rect x="8" y="4" width="12" height="12" rx="1.5"/><rect x="4" y="8" width="12" height="12" rx="1.5"/></symbol>
 </svg>
 
-<header class="x-top">
+<header class="x-top pywebview-drag-region">
   <div class="x-brand">
     <span class="x-seal" aria-hidden="true">
       <svg viewBox="0 0 64 64" fill="none">
@@ -45,6 +48,11 @@
     <span class="x-cal" id="x-cal" title=""><span class="x-dot" aria-hidden="true"></span><span id="x-caltext">正在检测 Calibre…</span></span>
     <button class="x-btn" id="x-histbtn" type="button"><svg class="ic"><use href="#i-history"/></svg>历史</button>
     <button class="x-btn" id="x-setbtn" type="button"><svg class="ic"><use href="#i-sliders"/></svg>设置</button>
+  </div>
+  <div class="x-winctl" id="x-winctl" hidden role="group" aria-label="窗口控制">
+    <button class="x-wincbtn" id="x-winmin" type="button" title="最小化" aria-label="最小化窗口"><svg class="ic"><use href="#i-win-min"/></svg></button>
+    <button class="x-wincbtn" id="x-winmax" type="button" title="最大化" aria-label="最大化窗口"><svg class="ic"><use href="#i-win-max"/></svg></button>
+    <button class="x-wincbtn x-winclose" id="x-winclose" type="button" title="关闭" aria-label="关闭窗口"><svg class="ic"><use href="#i-x"/></svg></button>
   </div>
 </header>
 
@@ -247,6 +255,7 @@
 <script src="actions.js"></script>
 <script src="install.js"></script>
 <script src="theme.js"></script>
+<script src="winctl.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
