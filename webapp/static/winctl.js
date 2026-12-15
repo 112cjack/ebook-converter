@@ -9,9 +9,19 @@ window.Shudu = window.Shudu || {};
   var box = document.getElementById("x-winctl");
   if (!box) return;
 
-  var api = (window.pywebview && window.pywebview.api) ? window.pywebview.api : null;
-  if (!api) return;  // 浏览器模式：不渲染窗口控制
+  function api() {
+    return (window.pywebview && window.pywebview.api) ? window.pywebview.api : null;
+  }
 
+  // pywebview 对象是异步注入的，页面加载时可能还不存在：
+  // 短轮询等待注入（窗口模式几十 ms 内就绪）；超时视为浏览器模式，保持隐藏不再打扰。
+  (function waitInject(attempt) {
+    if (api()) { init(); return; }
+    if (attempt > 100) return;  // ~20s 后放弃（浏览器模式）
+    setTimeout(function () { waitInject(attempt + 1); }, 200);
+  })(0);
+
+  function init() {
   var isMax = false;
   var maxBtn = document.getElementById("x-winmax");
   var MAX_SVG = '<use href="#i-win-max"/>';
@@ -19,7 +29,7 @@ window.Shudu = window.Shudu || {};
 
   function call(fn, arg) {
     try {
-      var p = fn.call(api, arg);
+      var p = fn.call(api(), arg);
       if (p && typeof p.then === "function") {
         p.catch(function (err) { console.warn("[winctl] 调用失败:", err); });
       }
@@ -29,20 +39,20 @@ window.Shudu = window.Shudu || {};
   }
 
   document.getElementById("x-winmin").addEventListener("click", function () {
-    call(api.minimize);
+    call(api().minimize);
   });
   maxBtn.addEventListener("click", function () {
-    call(api.toggle_maximize);
+    call(api().toggle_maximize);
   });
   document.getElementById("x-winclose").addEventListener("click", function () {
-    call(api.close_window);
+    call(api().close_window);
   });
 
   // 最大化/还原图标跟随状态切换（pywebview 无回调事件，用轮询近似；失败则静默保持默认）
   function refreshMaxState() {
     try {
-      if (typeof api.is_maximized === "function") {
-        var p = api.is_maximized();
+      if (typeof api().is_maximized === "function") {
+        var p = api().is_maximized();
         if (p && typeof p.then === "function") {
           p.then(function (v) {
             if (v !== isMax) {
@@ -59,4 +69,5 @@ window.Shudu = window.Shudu || {};
   setInterval(refreshMaxState, 800);
 
   box.hidden = false;
+  }
 })(window.Shudu);
