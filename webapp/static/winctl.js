@@ -24,8 +24,8 @@ window.Shudu = window.Shudu || {};
   function init() {
   var isMax = false;
   var maxBtn = document.getElementById("x-winmax");
-  var MAX_SVG = '<use href="#i-win-max"/>';
-  var RESTORE_SVG = '<use href="#i-win-restore"/>';
+  var MAX_HREF = "#i-win-max";
+  var RESTORE_HREF = "#i-win-restore";
 
   function call(fn, arg) {
     try {
@@ -57,7 +57,7 @@ window.Shudu = window.Shudu || {};
           p.then(function (v) {
             if (v !== isMax) {
               isMax = !!v;
-              maxBtn.querySelector("use").setAttribute("href", isMax ? RESTORE_SVG : MAX_SVG);
+              maxBtn.querySelector("use").setAttribute("href", isMax ? RESTORE_HREF : MAX_HREF);
               maxBtn.title = isMax ? "还原" : "最大化";
               maxBtn.setAttribute("aria-label", isMax ? "还原窗口" : "最大化窗口");
             }

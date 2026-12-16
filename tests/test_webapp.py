@@ -1474,6 +1474,18 @@ class TestStatusAndPages:
         assert "::view-transition-new(root)" in css
         assert "prefers-reduced-motion" in css
 
+    def test_window_max_icon_href_is_fragment(self, client):
+        """最大化/还原图标的 <use> href 必须是片段引用。"""
+        js = client.get("/winctl.js").data.decode("utf-8")
+        # 不能把完整 <use> 标签当 href 值：那会产生非法 URL，SVG 引用失败后图标为空
+        assert "<use href=" not in js
+        assert 'setAttribute("href", isMax ? RESTORE_HREF : MAX_HREF)' in js
+        assert '"#i-win-max"' in js
+        assert '"#i-win-restore"' in js
+        html = client.get("/").data.decode("utf-8")
+        assert 'id="i-win-max"' in html
+        assert 'id="i-win-restore"' in html
+
 
 # ── OCR 通道（V1.6 第二步）──
 
