@@ -14,10 +14,12 @@ from pathlib import Path
 import pytest
 
 import ebook_converter as ec
+import webapp
 from webapp import create_app
 from webapp import settings as settings_mod
 from webapp import tasks as tasks_mod
 from webapp import watcher as watcher_mod
+from webapp import instance as webapp_instance
 
 
 @pytest.fixture()
@@ -1742,3 +1744,175 @@ class TestOcrApi:
         monkeypatch.setattr(ocr_mod, "ocr_available", lambda: False)
         body2 = app_env.test_client().get("/api/status").get_json()
         assert body2["ocr"]["available"] is False
+
+# ── 本地助手接口（V1.7：assistant/convert + task/<id> + instance）──
+
+
+class TestAssistantAPI:
+    """面向本地电脑助手的三件套：状态/版本、按路径提交、按 ID 查询。"""
+
+    def test_status_has_version(self, client):
+        body = client.get("/api/status").get_json()
+        assert body["app"] == "书渡"
+        assert body["version"] == webapp.SHUDU_VERSION
+
+    def _epub(self, tmp_path, name="样本.epub"):
+        p = tmp_path / name
+        p.write_bytes(b"EPUB" + b"x" * 64)
+        return p
+
+    def test_assistant_convert_full_flow(self, app_env, client, tmp_path,
+                                         monkeypatch):
+        set_fake_engine(app_env)
+        monkeypatch.setattr(ec, "convert_file", fake_convert_ok)
+        src = self._epub(tmp_path)
+        out = tmp_path / "out"
+        body = {
+            "paths": [str(src)],
+            "format": "pdf",
+            "output_dir": str(out),
+            "preset": "default",
+        }
+        resp = client.post("/api/assistant/convert", json=body)
+        assert resp.status_code == 201
+        data = resp.get_json()
+        assert len(data["accepted"]) == 1 and data["rejected"] == []
+        # 运行在 tmp（任意路径）也必须直接入队，不受监听目录限制
+        app_env.extensions["task_manager"].wait_idle()
+        detail = client.get(f"/api/task/{data['accepted'][0]['id']}")
+        task = detail.get_json()
+        assert task["status"] == "done"
+        assert task["kind"] == "convert"
+        assert task["output_exists"] is True
+        assert task["output_path"] and Path(task["output_path"]).is_file()
+
+    def test_assistant_convert_per_file_reject(self, app_env, client, tmp_path,
+                                               monkeypatch):
+        set_fake_engine(app_env)
+        monkeypatch.setattr(ec, "convert_file", fake_convert_ok)
+        good = self._epub(tmp_path, "a.epub")
+        missing = tmp_path / "nofound.epub"
+        badext = tmp_path / "bad.exe"
+        badext.write_bytes(b"x")
+        rel = "relative.epub"
+        resp = client.post("/api/assistant/convert", json={
+            "paths": [str(good), str(missing), str(badext), rel],
+            "format": "pdf",
+            "output_dir": str(tmp_path / "o"),
+        })
+        assert resp.status_code == 201
+        data = resp.get_json()
+        assert len(data["accepted"]) == 1
+        reasons = {item["path"]: item["reason"] for item in data["rejected"]}
+        assert "文件不存在" in reasons[str(missing)]
+        assert "不支持的输入格式" in reasons[str(badext)]
+        assert "绝对路径" in reasons[rel]
+
+    def test_assistant_convert_rejects_all_and_400(self, app_env, client, tmp_path):
+        set_fake_engine(app_env)
+        missing = tmp_path / "none.epub"
+        resp = client.post("/api/assistant/convert", json={
+            "paths": [str(missing)], "format": "pdf",
+            "output_dir": str(tmp_path),
+        })
+        assert resp.status_code == 400
+        assert resp.get_json()["accepted"] == []
+        assert len(resp.get_json()["rejected"]) == 1
+
+    def test_assistant_convert_engine_missing_409(self, app_env, client, tmp_path):
+        src = self._epub(tmp_path)
+        resp = client.post("/api/assistant/convert", json={
+            "paths": [str(src)], "format": "pdf",
+            "output_dir": str(tmp_path / "o"),
+        })
+        assert resp.status_code == 409
+        assert "引擎" in resp.get_json()["error"]
+
+    def test_assistant_convert_bad_format_and_preset(self, client, tmp_path):
+        src = self._epub(tmp_path)
+        r1 = client.post("/api/assistant/convert", json={
+            "paths": [str(src)], "format": "xyz",
+            "output_dir": str(tmp_path)})
+        assert r1.status_code == 400
+        r2 = client.post("/api/assistant/convert", json={
+            "paths": [str(src)], "format": "epub", "preset": "nope",
+            "output_dir": str(tmp_path)})
+        assert r2.status_code == 400
+
+    def test_assistant_convert_no_overwrite_default(self, app_env, client,
+                                                    tmp_path, monkeypatch):
+        set_fake_engine(app_env)
+        monkeypatch.setattr(ec, "convert_file", fake_convert_ok)
+        src = self._epub(tmp_path, "dup.epub")
+        out = tmp_path / "o2"
+        body = {"paths": [str(src)], "format": "pdf", "output_dir": str(out)}
+        r1 = client.post("/api/assistant/convert", json=body)
+        app_env.extensions["task_manager"].wait_idle()
+        # 第二次同样提交：引擎层对已存在输出直接 skipped（默认不覆盖）
+        r2 = client.post("/api/assistant/convert", json=body)
+        assert r2.status_code == 201
+        app_env.extensions["task_manager"].wait_idle()
+        task2 = r2.get_json()["accepted"][0]
+        detail = client.get(f"/api/task/{task2['id']}").get_json()
+        assert detail["status"] == "skipped"
+        assert "已存在" in detail["message"]
+
+    def test_assistant_convert_upload_dir_rejected(self, app_env, client, tmp_path):
+        set_fake_engine(app_env)
+        src = self._epub(tmp_path)
+        upload_dir = str(app_env.extensions["task_manager"].upload_dir)
+        resp = client.post("/api/assistant/convert", json={
+            "paths": [str(src)], "format": "pdf", "output_dir": upload_dir})
+        assert resp.status_code == 400
+
+    def test_get_task_404(self, client):
+        assert client.get("/api/task/none").status_code == 404
+
+    def test_same_format_is_skipped_not_queued(self, app_env, client, tmp_path):
+        set_fake_engine(app_env)
+        src = self._epub(tmp_path, "same.epub")
+        resp = client.post("/api/assistant/convert", json={
+            "paths": [str(src)], "format": "epub",
+            "output_dir": str(tmp_path / "o")})
+        data = resp.get_json()
+        assert data["accepted"][0]["status"] == "skipped"
+        assert "无需转换" in data["accepted"][0]["message"]
+
+    def test_assistant_write_still_guarded_by_csrf(self, app_env):
+        """新写接口不能绕过现有跨站防护：带非本机 Origin 的写请求 403。"""
+        c = app_env.test_client()
+        resp = c.post("/api/assistant/convert", json={"paths": ["C:/x.epub"]},
+                      headers={"Origin": "https://evil.example.com"})
+        assert resp.status_code == 403
+
+
+class TestInstanceFile:
+    """实例发现状态文件：写入/读取/清理。"""
+
+    def test_write_and_read(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(webapp_instance, "_localappdata", lambda: tmp_path)
+        webapp_instance.write_state(7790, pid=12345, base_dir="D:/x",
+                                    mode="source", server="waitress")
+        state = webapp_instance.read_state()
+        assert state["port"] == 7790
+        assert state["pid"] == 12345
+        assert state["url"] == "http://127.0.0.1:7790"
+        assert state["app"] == "书渡"
+        assert (tmp_path / "shudu" / "instance.json").is_file()
+
+    def test_read_missing_returns_none(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(webapp_instance, "_localappdata", lambda: tmp_path)
+        assert webapp_instance.read_state() is None
+
+    def test_read_corrupt_returns_none(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(webapp_instance, "_localappdata", lambda: tmp_path)
+        p = tmp_path / "shudu" / "instance.json"
+        p.parent.mkdir(parents=True)
+        p.write_text("not json", encoding="utf-8")
+        assert webapp_instance.read_state() is None
+
+    def test_clear_state_removes_file(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(webapp_instance, "_localappdata", lambda: tmp_path)
+        webapp_instance.write_state(7791)
+        webapp_instance._clear_state()
+        assert not (tmp_path / "shudu" / "instance.json").exists()

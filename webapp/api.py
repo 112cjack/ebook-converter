@@ -133,8 +133,10 @@ def public_settings(data):
 def get_status():
     """页面加载时调用：引擎检测状态、格式表与设置摘要。"""
     data = _settings_data()
+    from . import SHUDU_VERSION
     return jsonify({
         "app": "书渡",
+        "version": SHUDU_VERSION,
         "engine": engine_state(),
         "ocr": {"available": ocr_mod.ocr_available()},
         "output_formats": list(ec.OUTPUT_FORMATS),
@@ -372,6 +374,112 @@ def cancel_task():
     if not task_id or not _manager().request_cancel(task_id):
         return jsonify({"error": "任务不存在或不在转换中"}), 400
     return jsonify({"ok": True})
+
+
+@bp.get("/api/task/<task_id>")
+def get_task(task_id):
+    """按任务 ID 查询单个任务详情（助手/外部调用方用）。"""
+    _uploads, tasks = _manager().snapshot()
+    for task in tasks:
+        if task["id"] == task_id:
+            payload = public_task(task)
+            payload["output_exists"] = (
+                bool(task["status"] == tasks_mod.DONE) and task["output_path"]
+                and Path(task["output_path"]).is_file()
+            )
+            return jsonify(payload)
+    return jsonify({"error": "任务不存在"}), 404
+
+
+@bp.post("/api/assistant/convert")
+def assistant_convert():
+    """按本机绝对路径提交转换（供本地电脑助手调用）。
+
+    body: {"paths": [绝对路径...], "format": "epub", "output_dir": "D:\\...",
+           "preset"?: "default", "overwrite"?: false}
+
+    与页面 /api/convert（需先上传）不同：源文件不复制不重复上传，直接按
+    路径创建任务（复用 create_path_tasks）；多文件逐项报告 accepted /
+    rejected，单个文件被拒不影响其余提交。默认不覆盖已有产物（引擎层
+    对已存在输出直接 skipped）；引擎未检测到时 409 并附原因。
+    仅限本机调用：现有 Host/Origin 防护（127.0.0.1）不变。
+    """
+    body = request.get_json(silent=True) or {}
+    requested = body.get("paths")
+    if not isinstance(requested, list) or not requested:
+        return jsonify({"error": "paths 必须是非空列表（本机源文件绝对路径）"}), 400
+
+    fmt = str(body.get("format") or "").strip().lower()
+    if fmt not in ec.OUTPUT_FORMATS:
+        choices = " / ".join(ec.OUTPUT_FORMATS)
+        return jsonify({"error": f"不支持的输出格式，请从 {choices} 中选择"}), 400
+    preset = str(body.get("preset") or "default")
+    if preset not in ec.CONVERSION_PRESETS:
+        return jsonify({"error": f"未知的转换预设: {preset}"}), 400
+    overwrite = bool(body.get("overwrite"))
+
+    data = _settings_data()
+    raw_dir = str(body.get("output_dir") or data.get("output_dir") or "").strip()
+    out_dir = Path(raw_dir) if raw_dir else Path(current_app.extensions["base_dir"]) / "converted"
+    if not out_dir.is_absolute():
+        return jsonify({"error": "输出目录必须是绝对路径"}), 400
+
+    manager = _manager()
+    if _same_file(out_dir, manager.upload_dir):
+        return jsonify({"error": "输出目录不能使用程序的上传目录"}), 400
+
+    engine = manager.resolve_engine()
+    if engine is None:
+        return jsonify({
+            "error": "未检测到 Calibre 转换引擎",
+            "engine": engine_state(),
+            "hint": "请先在书渡界面（或让用户）完成引擎安装；助手不代装引擎",
+        }), 409
+
+    # 逐项校验：存在的合法源 → 提交；不存在 / 扩展名不支持 → 拒绝并给原因
+    valid, rejected = [], []
+    for raw in requested:
+        raw_str = str(raw)
+        if not Path(raw_str).is_absolute():
+            rejected.append({"path": raw_str, "reason": "必须是绝对路径"})
+            continue
+        try:
+            src = Path(raw_str).resolve()
+        except (TypeError, OSError):
+            rejected.append({"path": raw_str, "reason": "路径无效"})
+            continue
+        if not src.is_file():
+            rejected.append({"path": raw_str, "reason": "文件不存在"})
+            continue
+        if src.suffix.lower() not in ec.INPUT_EXTENSIONS:
+            rejected.append({"path": raw_str, "reason": "不支持的输入格式"})
+            continue
+        valid.append(src)
+
+    if not valid:
+        return jsonify({"accepted": [], "rejected": rejected,
+                        "error": "没有可转换的文件"}), 400
+
+    # 输出目录存在性放行给引擎层（convert_file 会 mkdir），但需登记供 open-folder
+    manager.registered_dirs.add(str(out_dir.resolve()))
+    try:
+        created = manager.create_path_tasks(
+            valid, fmt, out_dir,
+            restrict_roots=False,   # 助手场景：本机任意路径，不套监听目录限制
+            overwrite=overwrite,
+            preset=preset,
+        )
+    except ec.EngineNotFoundError:
+        return jsonify({"error": "未检测到 Calibre 转换引擎", "engine": engine_state()}), 409
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    accepted = [public_task(t) for t in created]
+    return jsonify({
+        "accepted": accepted,
+        "rejected": rejected,
+        "output_dir": str(out_dir),
+    }), 201
 
 
 @bp.post("/api/install-engine")

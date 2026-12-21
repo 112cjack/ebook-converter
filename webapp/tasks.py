@@ -249,11 +249,13 @@ class TaskManager:
                      target_format, overwrite)
         return created
 
-    def create_path_tasks(self, paths, target_format, output_dir, allowed_roots,
-                          overwrite=False, preset="default"):
-        """为监听目录里的源文件按绝对路径创建转换任务（不复制进上传目录）。
+    def create_path_tasks(self, paths, target_format, output_dir, allowed_roots=None,
+                          overwrite=False, preset="default", restrict_roots=True):
+        """为源文件按绝对路径创建转换任务（不复制进上传目录）。
 
-        allowed_roots 之外的路径只建 failed 任务并说明原因，不入队、不调用转换；
+        allowed_roots 是目录列表；restrict_roots=True 时 roots 之外的路径只建
+        failed 任务并说明原因，不入队、不调用转换；restrict_roots=False 表示
+        不做目录限制（本地助手按任意本机路径提交），仅校验文件存在与格式。
         源格式与目标格式相同的文件直接建 skipped 任务；返回创建的任务列表。
         """
         if target_format not in ec.OUTPUT_FORMATS:
@@ -293,7 +295,7 @@ class TaskManager:
                     "started_at": None,
                     "finished_at": None,
                 }
-                if not path_under_roots(src, allowed_roots):
+                if restrict_roots and not path_under_roots(src, allowed_roots or []):
                     task["status"] = FAILED
                     task["error"] = "源文件不在监听目录内"
                     task["finished_at"] = now

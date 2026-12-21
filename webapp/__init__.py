@@ -22,6 +22,9 @@ from .watcher import FolderWatcher
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("ebook-converter")
 
+# 应用版本（对外暴露在 GET /api/status 的 version 字段；与 README 版本史对齐）
+SHUDU_VERSION = "1.6"
+
 # 服务只绑 127.0.0.1，但浏览器里的任意网页仍可向本机端口发请求：
 # Host 白名单挡 DNS rebinding，Origin/Sec-Fetch-Site 挡跨站表单（本地安装会执行 exe）。
 LOCAL_HOSTNAMES = {"127.0.0.1", "localhost", "::1"}

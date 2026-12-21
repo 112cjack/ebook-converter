@@ -1,0 +1,218 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "书渡 · 本地电子书转换 后端接口（助手适配层）",
+    "version": "1.7.0",
+    "description": "面向本地电脑助手的稳定接口子集。服务仅绑定 127.0.0.1，端口从 7788 起动态分配；请先读实例发现状态文件获取真实端口。本契约只覆盖助手可用的能力（状态/任务/按路径转换/取消）；安装引擎、设置修改、快捷方式等管理功能不开放给助手。"
+  },
+  "servers": [{ "url": "http://127.0.0.1:7788", "description": "默认起始端口；实际以 instance.json 为准" }],
+  "paths": {
+    "/api/status": {
+      "get": {
+        "summary": "应用身份、版本、引擎/OCR 可用性、支持的格式与预设",
+        "responses": {
+          "200": {
+            "description": "状态总览",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Status" } } }
+          }
+        }
+      }
+    },
+    "/api/tasks": {
+      "get": {
+        "summary": "列出全部任务（本次运行期间）",
+        "responses": {
+          "200": {
+            "description": "uploads + tasks 列表（含引擎状态与服务器时间戳）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "uploads": { "type": "array", "items": { "$ref": "#/components/schemas/Upload" } },
+                    "tasks": { "type": "array", "items": { "$ref": "#/components/schemas/Task" } },
+                    "engine": { "$ref": "#/components/schemas/EngineState" },
+                    "now": { "type": "number", "description": "服务器 epoch 秒" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/task/{task_id}": {
+      "get": {
+        "summary": "按任务 ID 查询单个任务详情",
+        "parameters": [
+          { "name": "task_id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "任务详情",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TaskDetail" } } }
+          },
+          "404": { "description": "任务不存在" }
+        }
+      }
+    },
+    "/api/assistant/convert": {
+      "post": {
+        "summary": "按本机绝对路径提交转换（不重复上传文件）",
+        "description": "源文件不复制、不重复上传，按路径直接入队。多文件逐项返回 accepted / rejected；默认不覆盖已有产物（已存在输出 → 任务 skipped）；引擎未检测到返回 409（附 engine 检测详情与提示，助手不得代装引擎）。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AssistantConvertRequest" },
+              "example": {
+                "paths": ["D:\\books\\样本.epub", "D:\\books\\讲义.azw3"],
+                "format": "pdf",
+                "output_dir": "D:\\books\\converted",
+                "preset": "default",
+                "overwrite": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "全部或部分接受；rejected 数组列明每个被拒文件及通俗原因",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AssistantConvertResponse" }
+              }
+            }
+          },
+          "400": { "description": "请求体不合法 / 无有效源文件 / 输出目录非绝对路径或为上传目录" },
+          "409": { "description": "未检测到 Calibre 转换引擎（body 含 engine 检测详情与 hint）" }
+        }
+      }
+    },
+    "/api/cancel": {
+      "post": {
+        "summary": "按任务 ID 取消（仅转换中的任务）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "type": "object", "required": ["task_id"], "properties": { "task_id": { "type": "string" } } }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "已发出取消请求" },
+          "400": { "description": "任务不存在或不在转换中" }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Status": {
+        "type": "object",
+        "properties": {
+          "app": { "type": "string", "example": "书渡" },
+          "version": { "type": "string", "example": "1.6" },
+          "engine": { "$ref": "#/components/schemas/EngineState" },
+          "ocr": { "type": "object", "properties": { "available": { "type": "boolean" } } },
+          "output_formats": { "type": "array", "items": { "type": "string" }, "example": ["epub", "mobi", "azw3", "pdf", "txt", "docx", "rtf", "fb2", "odt", "htmlz"] },
+          "conversion_presets": { "type": "array", "items": { "type": "string" }, "example": ["default", "kindle", "eink"] },
+          "input_extensions": { "type": "array", "items": { "type": "string" }, "description": "可接受的输入扩展名（含点、小写）" },
+          "settings": { "type": "object", "description": "设置摘要（只读展示用）" },
+          "frozen": { "type": "boolean", "description": "true=打包版 exe，false=源码版" }
+        }
+      },
+      "EngineState": {
+        "type": "object",
+        "properties": {
+          "installed": { "type": "boolean", "description": "引擎是否可用（false 时转换类接口 409）" },
+          "path": { "type": "string", "nullable": true },
+          "source": { "type": "string", "enum": ["auto", "manual", null] },
+          "version": { "type": "string", "nullable": true, "description": "ebook-convert --version 首行" },
+          "install": { "type": "object", "description": "引擎安装任务状态（助手只读）" }
+        }
+      },
+      "Upload": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "size": { "type": "integer" },
+          "format": { "type": "string" },
+          "removed": { "type": "boolean" },
+          "truncated": { "type": "boolean" },
+          "scanned_pdf": { "type": "boolean" },
+          "stored_path": { "type": "string", "description": "上传副本在本机 tmp 的绝对路径" }
+        }
+      },
+      "Task": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "description": "12 位十六进制任务 ID" },
+          "kind": { "type": "string", "enum": ["convert", "ocr"] },
+          "upload_id": { "type": "string", "nullable": true },
+          "name": { "type": "string", "description": "源文件名" },
+          "format_in": { "type": "string" },
+          "format_out": { "type": "string" },
+          "status": { "type": "string", "enum": ["queued", "converting", "done", "failed", "skipped", "cancelled"] },
+          "status_label": { "type": "string", "description": "状态中文标签（排队中/转换中/已完成/失败/已跳过/已取消）" },
+          "progress": { "type": "integer", "minimum": 0, "maximum": 100 },
+          "message": { "type": "string", "nullable": true, "description": "成功/跳过/取消的说明" },
+          "error": { "type": "string", "nullable": true, "description": "通俗失败原因" },
+          "error_detail": { "type": "string", "nullable": true, "description": "引擎原始报错（排查用）" },
+          "output_path": { "type": "string", "nullable": true, "description": "产物绝对路径（成功时有效）" },
+          "output_dir": { "type": "string" },
+          "created_at": { "type": "number", "description": "epoch 秒" },
+          "started_at": { "type": "number", "nullable": true },
+          "finished_at": { "type": "number", "nullable": true }
+        }
+      },
+      "TaskDetail": {
+        "allOf": [
+          { "$ref": "#/components/schemas/Task" },
+          {
+            "type": "object",
+            "properties": {
+              "output_exists": { "type": "boolean", "description": "成功任务的产物当前是否还在磁盘上" }
+            }
+          }
+        ]
+      },
+      "AssistantConvertRequest": {
+        "type": "object",
+        "required": ["paths", "format"],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "本机源文件绝对路径列表",
+            "example": ["D:\\books\\样本.epub"]
+          },
+          "format": { "type": "string", "enum": ["epub", "mobi", "azw3", "pdf", "txt", "docx", "rtf", "fb2", "odt", "htmlz"] },
+          "output_dir": { "type": "string", "description": "产物输出目录（绝对路径；可省略→用设置里的默认输出目录；不存在时自动创建）" },
+          "preset": { "type": "string", "enum": ["default", "kindle", "eink"], "default": "default" },
+          "overwrite": { "type": "boolean", "default": false, "description": "false（默认）= 已有同名产物不覆盖，任务记 skipped" }
+        }
+      },
+      "AssistantConvertResponse": {
+        "type": "object",
+        "properties": {
+          "accepted": { "type": "array", "items": { "$ref": "#/components/schemas/Task" }, "description": "已接受任务（status 可能是 queued 或 skipped——源与目标同格式直接 skipped）" },
+          "rejected": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string" },
+                "reason": { "type": "string", "description": "通俗拒绝原因：必须是绝对路径 / 文件不存在 / 不支持的输入格式 / 路径无效" }
+              }
+            }
+          },
+          "output_dir": { "type": "string", "description": "本次实际使用的输出目录" },
+          "error": { "type": "string", "description": "仅当 accepted 为空时附带的总结错误（HTTP 400）" }
+        }
+      }
+    }
+  }
+}

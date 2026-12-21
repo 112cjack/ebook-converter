@@ -82,6 +82,11 @@ def main():
         return 1
     url = f"http://127.0.0.1:{port}"
 
+    # 实例发现：写入稳定状态文件（%LOCALAPPDATA%/shudu/instance.json），
+    # 本地助手读它即可探知端口，避免连错服务或重复启动
+    from webapp import instance
+    instance.write_state(port, mode="frozen" if getattr(sys, "frozen", False) else "source")
+
     # 先试桌面窗口模式（pywebview）
     try:
         import webview
