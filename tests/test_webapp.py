@@ -305,22 +305,21 @@ class TestTaskFlow:
         assert tasks[0]["status"] == "skipped"
         assert "已存在" in tasks[0]["message"]
 
-    def test_same_batch_duplicate_stem_marks_skipped_with_source(self, client, app_env, tmp_path):
-        """同批 a.epub / a.txt 同转 mobi，后者提示与前者重名。"""
+    def test_same_batch_duplicate_stem_rejects_batch(self, client, app_env, tmp_path):
+        """同批两个源指向同一产物时拒绝整个请求，不先写出其中一本。"""
         set_fake_engine(app_env)
         patcher = pytest.MonkeyPatch()
         patcher.setattr(ec, "convert_file", fake_convert_ok)
         try:
             upload_file(client, "a.epub")
             upload_file(client, "a.txt")
-            _, tasks = convert_and_wait(
+            resp, tasks = convert_and_wait(
                 client, app_env, {"format": "mobi", "output_dir": str(tmp_path)})
         finally:
             patcher.undo()
-        by_name = {t["name"]: t for t in tasks}
-        assert by_name["a.txt"]["status"] == "skipped"
-        assert "重名" in by_name["a.txt"]["message"]
-        assert "a.epub" in by_name["a.txt"]["message"]
+        assert resp.status_code == 400 and resp.get_json()["error"]
+        assert tasks == []
+        assert not (tmp_path / "a.mobi").exists()
 
     def test_scanned_pdf_warning_in_result(self, client, app_env, tmp_path):
         set_fake_engine(app_env)
@@ -412,21 +411,19 @@ class TestRemoveAndHistory:
 
     def test_remove_queued_upload_skips_its_task(self, client, app_env):
         set_fake_engine(app_env)
-        # 暂停 worker 的任务执行，保证任务稳定停留在 queued 供移除
-        patcher = pytest.MonkeyPatch()
-        patcher.setattr(app_env.extensions["task_manager"].__class__, "_run_task",
-                        lambda self, tid: None)
-        try:
+        # worker 取到任务后在锁内认领，持锁期间只允许当前线程提交和移除。
+        manager = app_env.extensions["task_manager"]
+        with manager._lock:
             upload_file(client, "a.epub")
-            client.post("/api/convert", json={"format": "mobi"})
+            batch = client.post("/api/convert", json={"formats": ["mobi", "pdf"]})
+            assert [t["status"] for t in batch.get_json()["tasks"]] == ["queued", "queued"]
             up = client.get("/api/tasks").get_json()["uploads"][0]
             resp = client.post("/api/remove", json={"upload_ids": [up["id"]]})
-        finally:
-            patcher.undo()
+        assert manager.wait_idle(timeout=3)
         assert resp.get_json()["removed"] == [up["id"]]
         tasks = client.get("/api/tasks").get_json()["tasks"]
-        assert tasks[0]["status"] == "skipped"
-        assert tasks[0]["message"] == "已从列表移除"
+        assert [t["status"] for t in tasks] == ["skipped", "skipped"]
+        assert all(t["message"] == "已从列表移除" for t in tasks)
 
     def test_clear_removes_all_removable(self, client, app_env):
         upload_file(client, "a.epub")

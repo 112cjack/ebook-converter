@@ -116,8 +116,9 @@ def public_task(task):
         "created_at": task["created_at"],
         "finished_at": task["finished_at"],
     }
-    if "kind" in task:
-        result["kind"] = task["kind"]
+    for key in ("kind", "source", "device_id", "preset", "overwrite"):
+        if key in task:
+            result[key] = task[key]
     return result
 
 
@@ -176,40 +177,32 @@ def upload():
 def convert():
     """以 JSON 提交目标格式与输出目录，为已上传文件创建批量任务。"""
     body = request.get_json(silent=True) or {}
-    fmt = str(body.get("format") or "").strip().lower()
-    if fmt not in ec.OUTPUT_FORMATS:
-        choices = " / ".join(ec.OUTPUT_FORMATS)
-        return jsonify({"error": f"不支持的输出格式，请从 {choices} 中选择"}), 400
+    if not isinstance(body, dict) or ("format" in body) == ("formats" in body):
+        return jsonify({"error": "format 与 formats 必须且只能指定一个"}), 400
+    formats = body.get("formats", [body.get("format")])
+    if not isinstance(formats, list):
+        return jsonify({"error": "formats 必须是列表"}), 400
+    overwrite = body.get("overwrite", False)
+    if not isinstance(overwrite, bool) or not isinstance(body.get("output_dir", ""), str):
+        return jsonify({"error": "overwrite 必须是布尔值，output_dir 必须是字符串"}), 400
 
     manager = _manager()
-    ids = body.get("upload_ids") or [
-        record["id"] for record in manager.uploads.values() if not record["removed"]
-    ]
-    if not ids:
-        return jsonify({"error": "没有可转换的文件，请先上传"}), 400
+    ids = body.get("upload_ids")
+    if "upload_ids" not in body:
+        ids = [r["id"] for r in manager.snapshot()[0] if not r["removed"]]
 
     data = _settings_data()
     raw_dir = str(body.get("output_dir") or data.get("output_dir") or "").strip()
     if not raw_dir:
         raw_dir = str(Path(current_app.extensions["base_dir"]) / "converted")
     out_dir = Path(raw_dir)
-    if not out_dir.is_absolute():
-        return jsonify({"error": "输出目录必须是绝对路径"}), 400
-    if _same_file(out_dir, manager.upload_dir):
-        return jsonify({"error": "输出目录不能使用程序的上传目录"}), 400
-    # 目录通过校验即登记，open-folder 之后才能放行
-    manager.registered_dirs.add(str(out_dir.resolve()))
-
     try:
-        created = manager.create_tasks(ids, fmt, out_dir,
-                                       overwrite=bool(body.get("overwrite")),
-                                       preset=str(body.get("preset") or "default"))
+        created = manager.create_tasks(ids, formats, out_dir, overwrite=overwrite,
+                                       preset=body.get("preset", "default"))
     except ec.EngineNotFoundError as exc:
         return jsonify({"error": str(exc), "engine": engine_state()}), 409
-    except ValueError as exc:
+    except (ValueError, OSError, RuntimeError) as exc:
         return jsonify({"error": str(exc)}), 400
-    if not created:
-        return jsonify({"error": "所选文件不存在或已移除"}), 400
     return jsonify({"tasks": [public_task(t) for t in created]}), 201
 
 
@@ -246,7 +239,7 @@ def ocr_convert():
     out_dir = Path(raw_dir)
     if not out_dir.is_absolute():
         return jsonify({"error": "输出目录必须是绝对路径"}), 400
-    if _same_file(out_dir, manager.upload_dir):
+    if tasks_mod.path_under_roots(out_dir, [manager.upload_dir]):
         return jsonify({"error": "输出目录不能使用程序的上传目录"}), 400
 
     try:
@@ -368,11 +361,11 @@ def _watcher():
 
 @bp.post("/api/cancel")
 def cancel_task():
-    """取消一个转换中的任务（worker 在引擎子进程的轮询点终止它）。"""
+    """取消排队或转换中的单个任务。"""
     body = request.get_json(silent=True) or {}
     task_id = str(body.get("task_id") or "")
     if not task_id or not _manager().request_cancel(task_id):
-        return jsonify({"error": "任务不存在或不在转换中"}), 400
+        return jsonify({"error": "任务不存在或已结束"}), 400
     return jsonify({"ok": True})
 
 
@@ -425,7 +418,7 @@ def assistant_convert():
         return jsonify({"error": "输出目录必须是绝对路径"}), 400
 
     manager = _manager()
-    if _same_file(out_dir, manager.upload_dir):
+    if tasks_mod.path_under_roots(out_dir, [manager.upload_dir]):
         return jsonify({"error": "输出目录不能使用程序的上传目录"}), 400
 
     engine = manager.resolve_engine()
@@ -611,6 +604,8 @@ def watch_convert():
     if not out_dir.is_absolute():
         return jsonify({"error": "输出目录必须是绝对路径"}), 400
     manager = _manager()
+    if tasks_mod.path_under_roots(out_dir, [manager.upload_dir]):
+        return jsonify({"error": "输出目录不能使用程序的上传目录或其子目录"}), 400
     roots = [Path(rule["folder"]) for rule in _watcher().snapshot().get("rules", [])]
     created = []
     try:

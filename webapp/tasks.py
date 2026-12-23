@@ -9,11 +9,14 @@ ebook_converter.convert_file，本模块只做调度、重名判定与状态管�
 """
 
 import logging
+import os
 import queue
 import threading
 import time
 import uuid
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Callable, Optional
 
 import ebook_converter as ec
 from . import convertlog
@@ -95,9 +98,10 @@ class TaskManager:
         self.registered_dirs = set()  # open-folder 只接受这里登记过的目录
         self.registered_files = set()  # open-file 只接受这里登记过的输出文件
         self._queue = queue.Queue()
-        self._seen_dst = {}     # 运行期内 dst -> 来源文件名，用于重名提示
+        self._seen_dst = {}     # 仅成功发布才登记目标的来源
+        self._sources = set()   # 已提交的本地源文件，禁止被其他任务替换
         self._cancel_requests = set()  # 请求取消的任务 id（worker 通过 cancel_check 轮询）
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.resolve_engine = engine_resolver or (lambda: ec.find_engine())
         self._ocr_runner = ocr_runner  # 测试注入假识别函数；None 用真实 OCR
         worker = threading.Thread(target=self._work_loop, daemon=True, name="convert-worker")
@@ -155,12 +159,8 @@ class TaskManager:
 
     def removable_upload_ids(self):
         """可移除的上传：未被移除、且没有转换中的任务（排队中的允许移除）。"""
-        busy = {
-            t["upload_id"]
-            for t in self.tasks.values()
-            if t["status"] == CONVERTING and t.get("upload_id")
-        }
         with self._lock:
+            busy = {t["upload_id"] for t in self.tasks.values() if t["status"] == CONVERTING}
             return [
                 uid for uid in self.upload_order
                 if not self.uploads[uid]["removed"] and uid not in busy
@@ -189,68 +189,81 @@ class TaskManager:
     # ── 任务创建 ──
 
     def create_tasks(self, upload_ids, target_format, output_dir, overwrite=False, preset="default"):
-        """为一组上传创建转换任务并入队，返回任务列表。
-
-        target_format 必须在引擎层 OUTPUT_FORMATS 内；engine 未就绪时抛 EngineNotFoundError。
-        overwrite 为 True 时转换前删除已存在的同名输出（覆盖重转）；
-        preset 为引擎层 CONVERSION_PRESETS 的键（阅读设备优化）；
-        源格式与目标格式相同的文件直接建 skipped 任务，不入队。
-        """
-        if target_format not in ec.OUTPUT_FORMATS:
-            raise ValueError(f"不支持的输出格式: {target_format}")
-        if preset not in ec.CONVERSION_PRESETS:
+        """先验证整批上传与目标，再按源文件、格式顺序一次入队。"""
+        raw = [target_format] if isinstance(target_format, str) else target_format
+        if not isinstance(raw, list) or not raw or not all(isinstance(f, str) for f in raw):
+            raise ValueError("请指定非空的输出格式列表")
+        formats = list(dict.fromkeys(f.strip().lower() for f in raw))
+        if any(f not in ec.OUTPUT_FORMATS for f in formats):
+            raise ValueError("不支持的输出格式，请从 " + " / ".join(ec.OUTPUT_FORMATS) + " 中选择")
+        if not isinstance(preset, str) or preset not in ec.CONVERSION_PRESETS:
             raise ValueError(f"未知的转换预设: {preset}")
-        engine = self.resolve_engine()
-        if engine is None:
-            raise ec.EngineNotFoundError("未检测到 Calibre，请先安装或在设置中指定路径")
-
+        if not isinstance(upload_ids, list) or not upload_ids or not all(isinstance(i, str) for i in upload_ids):
+            raise ValueError("没有可转换的文件，请先上传并选择文件")
         out_dir = Path(output_dir)
+        if not out_dir.is_absolute():
+            raise ValueError("输出目录必须是绝对路径")
+        out_dir = out_dir.resolve()
+        if path_under_roots(out_dir, [self.upload_dir]):
+            raise ValueError("输出目录不能使用程序的上传目录")
+        engine = self.resolve_engine()
         created = []
+        targets = set()
         with self._lock:
-            for uid in upload_ids:
+            for uid in dict.fromkeys(upload_ids):
                 record = self.uploads.get(uid)
-                if record is None or record["removed"]:
-                    continue
-                now = time.time()
-                task = {
-                    "id": uuid.uuid4().hex[:12],
-                    "kind": "convert",
-                    "upload_id": uid,
-                    "name": record["name"],
-                    "src_path": str(self.upload_path(record)),
-                    "format_in": record["format"],
-                    "format_out": target_format,
-                    "status": QUEUED,
-                    "progress": 0,
-                    "message": None,
-                    "error": None,
-                    "error_detail": None,
-                    "output_path": str(out_dir / (Path(record["name"]).stem + "." + target_format)),
-                    "output_dir": str(out_dir),
-                    "overwrite": overwrite,
-                    "preset": preset,
-                    "created_at": now,
-                    "started_at": None,
-                    "finished_at": None,
-                }
-                if record["format"] == target_format:
-                    # 同格式转换对用户没有意义，直接标记跳过（设计文档 4 / C1）
-                    task["status"] = SKIPPED
-                    task["message"] = f"源文件已是 {target_format} 格式，无需转换"
-                    task["finished_at"] = now
-                self.tasks[task["id"]] = task
-                self.task_order.append(task["id"])
-                created.append(task)
-                if task["status"] == QUEUED:
-                    self._queue.put(task["id"])
-        if created:
-            log.info("创建 %d 个转换任务（目标 %s -> %s，覆盖=%s）",
-                     len(created), "多文件" if len(created) > 1 else created[0]["name"],
-                     target_format, overwrite)
+                if record is None or record["removed"] or not self.upload_path(record).is_file():
+                    raise ValueError("所选文件不存在或已移除")
+                for fmt in formats:
+                    dst = out_dir / (Path(record["name"]).stem + "." + fmt)
+                    key = dst.name.casefold()
+                    if key in targets or dst.is_dir() or dst.is_symlink() or dst.is_reserved():
+                        raise ValueError(f"输出文件冲突：{dst.name}")
+                    targets.add(key)
+                    created.append(self._conversion(self.upload_path(record), dst, overwrite,
+                                                    preset, record))
+            if any(p.exists() and not p.is_dir() for p in (out_dir, *out_dir.parents)):
+                raise ValueError("输出目录不可用")
+            if engine is None:
+                raise ec.EngineNotFoundError("未检测到 Calibre，请先安装或在设置中指定路径")
+            if any(t["status"] == QUEUED for t in created):
+                out_dir.mkdir(parents=True, exist_ok=True)
+            self.registered_dirs.add(str(out_dir))
+            self._enqueue(created)
+        log.info("创建 %d 个转换任务（目标 %s，覆盖=%s）", len(created), formats, overwrite)
         return created
 
+    @staticmethod
+    def _conversion(src, dst, overwrite, preset, record=None):
+        fmt = dst.suffix[1:]
+        source_format = record["format"] if record else src.suffix[1:].lower()
+        now = time.time()
+        skip = source_format == fmt
+        return {
+            "id": uuid.uuid4().hex[:12], "kind": "convert",
+            "upload_id": record["id"] if record else None,
+            "name": record["name"] if record else src.name, "src_path": str(src),
+            "format_in": source_format, "format_out": fmt,
+            "status": SKIPPED if skip else QUEUED, "progress": 0,
+            "message": f"源文件已是 {fmt} 格式，无需转换" if skip else None,
+            "error": None, "error_detail": None,
+            "output_path": str(dst), "output_dir": str(dst.parent),
+            "overwrite": overwrite, "preset": preset, "created_at": now,
+            "started_at": None, "finished_at": now if skip else None,
+        }
+
+    def _enqueue(self, created):
+        for task in created:
+            self.tasks[task["id"]] = task
+            self.task_order.append(task["id"])
+            if task["status"] != FAILED:
+                self._sources.add(Path(task["src_path"]))
+            if task["status"] == QUEUED:
+                self._queue.put(task["id"])
+
     def create_path_tasks(self, paths, target_format, output_dir, allowed_roots=None,
-                          overwrite=False, preset="default", restrict_roots=True):
+                          overwrite=False, preset="default", restrict_roots=True, *,
+                          device_id: Optional[str] = None, guard: Optional[Callable[[], bool]] = None):
         """为源文件按绝对路径创建转换任务（不复制进上传目录）。
 
         allowed_roots 是目录列表；restrict_roots=True 时 roots 之外的路径只建
@@ -271,53 +284,29 @@ class TaskManager:
         with self._lock:
             for raw in paths:
                 src = Path(raw)
-                now = time.time()
-                name = src.name
-                fmt_in = src.suffix.lower().lstrip(".")
-                task = {
-                    "id": uuid.uuid4().hex[:12],
-                    "kind": "convert",
-                    "upload_id": None,
-                    "name": name,
-                    "src_path": str(src.resolve()) if src.exists() else str(src),
-                    "format_in": fmt_in,
-                    "format_out": target_format,
-                    "status": QUEUED,
-                    "progress": 0,
-                    "message": None,
-                    "error": None,
-                    "error_detail": None,
-                    "output_path": str(out_dir / (src.stem + "." + target_format)),
-                    "output_dir": str(out_dir),
-                    "overwrite": overwrite,
-                    "preset": preset,
-                    "created_at": now,
-                    "started_at": None,
-                    "finished_at": None,
-                }
+                dst = out_dir / (src.stem + "." + target_format)
+                task = self._conversion(src.resolve(), dst, overwrite, preset)
+                if device_id is not None:
+                    task.update(source="usb", device_id=device_id)
+                if guard is not None:
+                    task["guard"] = guard
                 if restrict_roots and not path_under_roots(src, allowed_roots or []):
-                    task["status"] = FAILED
-                    task["error"] = "源文件不在监听目录内"
-                    task["finished_at"] = now
-                elif fmt_in == target_format:
-                    task["status"] = SKIPPED
-                    task["message"] = f"源文件已是 {target_format} 格式，无需转换"
-                    task["finished_at"] = now
-                self.tasks[task["id"]] = task
-                self.task_order.append(task["id"])
+                    task.update(status=FAILED, error="源文件不在监听目录内", finished_at=time.time())
                 created.append(task)
-                if task["status"] == QUEUED:
-                    self._queue.put(task["id"])
+            self._enqueue(created)
         if created:
             log.info("按路径创建 %d 个转换任务（目标 %s）", len(created), target_format)
         return created
 
     def request_cancel(self, task_id):
-        """请求取消一个转换中的任务；成功返回 True。"""
+        """排队任务立即取消；运行中的任务由 worker 在发布之前确认。"""
         with self._lock:
             task = self.tasks.get(task_id)
-            if task is None or task["status"] != CONVERTING:
+            if task is None or task["status"] not in (QUEUED, CONVERTING):
                 return False
+            if task["status"] == QUEUED:
+                self._finish(task_id, CANCELLED, message="已取消")
+                return True
             self._cancel_requests.add(task_id)
             log.info("请求取消任务：%s", task["name"])
             return True
@@ -372,22 +361,15 @@ class TaskManager:
                     task["status"] = FAILED
                     task["error"] = "源文件不在允许的目录内"
                     task["finished_at"] = now
-                self.tasks[task["id"]] = task
-                self.task_order.append(task["id"])
                 created.append(task)
-                if task["status"] == QUEUED:
-                    self._queue.put(task["id"])
+            self._enqueue(created)
         if created:
             log.info("按路径创建 %d 个 OCR 任务", len(created))
         return created
 
     def _run_ocr_task(self, task_id):
         """OCR 任务执行体：预检 → 逐页识别 → 生成 EPUB（worker 队列同款收尾）。"""
-        task = self.tasks.get(task_id)
-        if task is None or task["status"] != QUEUED:
-            return
-        task["status"] = CONVERTING
-        task["started_at"] = time.time()
+        task = self.tasks[task_id]
 
         runner = self._ocr_runner
         if runner is None:
@@ -412,9 +394,6 @@ class TaskManager:
                 raise ocr_mod.OcrLayoutError(
                     "页面过度模糊，识别质量无法保证，请更换更清晰的扫描件")
 
-            if task.get("overwrite") and dst.exists():
-                dst.unlink(missing_ok=True)
-
             total_holder = {"total": 0}
 
             def on_progress(current, total):
@@ -429,14 +408,12 @@ class TaskManager:
             if cancel_check():
                 raise OcrTaskCancelled()
 
-            result = ocr_mod.pages_to_epub(page_texts, dst,
-                                           title=Path(task["name"]).stem)
-            try:
-                self.registered_files.add(str(result.resolve()))
-            except OSError:
-                self.registered_files.add(str(result))
             total = total_holder["total"] or len(page_texts)
-            self._finish(task_id, DONE, message=f"OCR 完成，共 {total} 页")
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=dst.parent, prefix=".ocr-") as staging:
+                result = ocr_mod.pages_to_epub(page_texts, Path(staging) / dst.name,
+                                               title=Path(task["name"]).stem)
+                self._publish(task, result, f"OCR 完成，共 {total} 页")
         except OcrTaskCancelled:
             self._finish(task_id, CANCELLED, message="已取消")
         except ocr_mod.OcrCancelled:
@@ -452,14 +429,14 @@ class TaskManager:
                          error_detail=str(exc))
 
     def _finish(self, task_id, status, message=None, error=None, error_detail=None):
-        task = self.tasks.get(task_id)
-        if task is None:
-            return
-        task["status"] = status
-        task["message"] = message
-        task["error"] = error
-        task["error_detail"] = error_detail
-        task["finished_at"] = time.time()
+        with self._lock:
+            task = self.tasks.get(task_id)
+            if task is None or task["status"] not in (CONVERTING, QUEUED):
+                return
+            if task_id in self._cancel_requests:
+                status, message, error, error_detail = CANCELLED, "已取消", None, None
+            task.update(message=message, error=error, error_detail=error_detail,
+                        finished_at=time.time(), status=status)
         log.info("任务结束 [%s] %s：%s", STATUS_LABEL[status], task["name"],
                  message or error or "")
         try:
@@ -482,31 +459,103 @@ class TaskManager:
         while True:
             task_id = self._queue.get()
             try:
-                task = self.tasks.get(task_id)
-                if task is not None and task.get("kind") == "ocr":
+                with self._lock:
+                    task = self.tasks.get(task_id)
+                    if task is None or task["status"] != QUEUED:
+                        continue
+                    task.update(status=CONVERTING, started_at=time.time())
+                if task.get("kind") == "ocr":
                     self._run_ocr_task(task_id)
                 else:
                     self._run_task(task_id)
             except Exception as exc:  # worker 线程绝不退出，内部错误落到任务上
-                self._finish(task_id, FAILED, error=f"内部错误: {exc}")
+                if task["status"] == CONVERTING and self._cancelled(task):
+                    self._finish(task_id, CANCELLED, message="已取消")
+                elif task["status"] == CONVERTING:
+                    self._finish(task_id, FAILED, error=f"内部错误: {exc}")
+                else:
+                    log.exception("任务收尾失败：%s", task_id)
             finally:
+                self._cancel_requests.discard(task_id)
+                if task is not None:
+                    task.pop("guard", None)
                 self._queue.task_done()
 
-    def _run_task(self, task_id):
-        task = self.tasks.get(task_id)
-        if task is None or task["status"] != QUEUED:
-            return
-        task["status"] = CONVERTING
-        task["started_at"] = time.time()
+    def _cancelled(self, task):
+        task_id = task["id"]
+        if task_id in self._cancel_requests:
+            return True
+        guard = task.get("guard")
+        if guard is not None:
+            try:
+                if guard():
+                    return False
+            except Exception:
+                log.exception("设备校验失败，取消任务：%s", task_id)
+            # 即使在引擎返回前设备重新连接，本次转换也不可再发布。
+            self._cancel_requests.add(task_id)
+            return True
+        return False
 
+    def _conflict(self, task, dst):
+        if path_under_roots(dst.parent, [self.upload_dir]):
+            return "输出目录不能使用程序的上传目录或其子目录"
+        if dst.is_symlink() or dst.resolve() in self._sources:
+            return "输出与源文件或链接冲突"
+        if dst.exists():
+            owner = self._seen_dst.get(dst.resolve())
+            if owner and owner != (task["src_path"], task.get("device_id")):
+                return "输出与其他源文件的成功产物重名"
+            if not task["overwrite"] or not dst.is_file():
+                return "输出已存在"
+        return None
+
+    def _publish(self, task, staged, message):
+        """guard 可调用外部代码，不持锁调用；取消与最终发布共用同一把锁。"""
+        task_id = task["id"]
         dst = Path(task["output_path"])
-        prior = self._seen_dst.get(dst)
-        if prior is not None and prior != task["name"]:
-            self._finish(task_id, SKIPPED, message=f"输出与 {prior} 重名")
+        files = [(staged, dst)]
+        if task["kind"] == "ocr":
+            files.append((staged.with_suffix(".txt"), dst.with_suffix(".txt")))
+        cancelled = self._cancelled(task)
+        with self._lock:
+            if cancelled or task_id in self._cancel_requests:
+                self._finish(task_id, CANCELLED, message="已取消")
+                return
+            for src, target in files:
+                conflict = self._conflict(task, target)
+                if conflict:
+                    self._finish(task_id, SKIPPED, message=conflict)
+                    return
+                if src.is_symlink() or not src.is_file() or not src.stat().st_size:
+                    self._finish(task_id, FAILED, error="转换引擎未产生有效输出文件")
+                    return
+            for src, target in files:
+                try:
+                    if task["overwrite"]:
+                        src.replace(target)
+                    elif os.name == 'nt':
+                        src.rename(target)
+                    else:
+                        # POSIX rename 会覆盖目标；硬链接只在目标不存在时原子创建。
+                        os.link(src, target)
+                except FileExistsError:
+                    self._finish(task_id, SKIPPED, message="输出已存在")
+                    return
+                self._seen_dst[target.resolve()] = (task["src_path"], task.get("device_id"))
+            self.registered_files.add(str(dst.resolve()))
+            self._finish(task_id, DONE, message=message)
+
+    def _run_task(self, task_id):
+        task = self.tasks[task_id]
+        if self._cancelled(task):
+            self._finish(task_id, CANCELLED, message="已取消")
             return
-        self._seen_dst[dst] = task["name"]
-        if task.get("overwrite") and dst.exists():
-            dst.unlink(missing_ok=True)  # 覆盖重转：清掉旧输出再转
+        dst = Path(task["output_path"])
+        conflict = self._conflict(task, dst)
+        if conflict:
+            self._finish(task_id, SKIPPED, message=conflict)
+            return
 
         warning = task.get("warning") or ""
         if task["format_in"] == "pdf":
@@ -521,29 +570,38 @@ class TaskManager:
         def on_progress(pct):
             task["progress"] = max(0, min(100, int(pct)))
 
-        cancel_check = lambda: task_id in self._cancel_requests  # noqa: E731 - 闭包捕获 task_id
         options = ec.CONVERSION_PRESETS.get(task.get("preset") or "default")
 
         try:
-            status, message = ec.convert_file(engine, task["src_path"], dst,
-                                              on_progress=on_progress,
-                                              cancel_check=cancel_check,
-                                              options=options)
+            if self._cancelled(task):
+                self._finish(task_id, CANCELLED, message="已取消")
+                return
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=dst.parent, prefix=".convert-") as staging:
+                staged = Path(staging) / dst.name
+                if self._cancelled(task):
+                    self._finish(task_id, CANCELLED, message="已取消")
+                    return
+                status, message = ec.convert_file(engine, task["src_path"], staged,
+                                                  on_progress=on_progress,
+                                                  cancel_check=lambda: self._cancelled(task),
+                                                  options=options)
+                if status == ec.STATUS_OK:
+                    self._publish(task, staged, f"{message}；{warning}" if warning else message)
+                    return
         except OSError as exc:
-            self._finish(task_id, FAILED, error=f"无法启动转换引擎: {exc}")
+            if task["status"] != CONVERTING:
+                log.exception("任务临时目录清理失败：%s", task_id)
+            elif self._cancelled(task):
+                self._finish(task_id, CANCELLED, message="已取消")
+            else:
+                self._finish(task_id, FAILED, error=f"转换或发布失败: {exc}")
             return
 
-        if status == ec.STATUS_OK:
-            task["output_path"] = str(dst)
-            try:
-                self.registered_files.add(str(dst.resolve()))
-            except OSError:
-                self.registered_files.add(str(dst))
-            self._finish(task_id, DONE, message=f"{message}；{warning}" if warning else message)
+        if self._cancelled(task) or message == "已取消":
+            self._finish(task_id, CANCELLED, message="已取消")
         elif status == ec.STATUS_SKIPPED:
             self._finish(task_id, SKIPPED, message=message)
-        elif message == "已取消":
-            self._finish(task_id, CANCELLED, message=message)
         else:
             # 引擎报错尾巴映射为通俗文案，原始信息保留在 error_detail（技术方案 5.3）
             detail = self._engine_error_detail(message)
