@@ -68,8 +68,14 @@ window.Shudu = window.Shudu || {};
       });
       if (S.state.wasBusy && !busy) onAllSettled();
       S.state.wasBusy = busy;
-      S.renderList();
+      // 数据未变化时跳过整表重绘：避免每 3 秒轮询弄丢键盘焦点（多格式行内按钮较多）
+      var sig = JSON.stringify([S.state.uploads, S.state.tasks]);
+      if (sig !== S.state._listSig) {
+        S.state._listSig = sig;
+        S.renderList();
+      }
       if (typeof S.renderOcrButtons === "function") S.renderOcrButtons();
+      if (typeof S.refreshUsbIfDue === "function") S.refreshUsbIfDue();
       schedulePoll(busy ? 1000 : 3000);
     }).catch(function () {
       schedulePoll(3000);  // 服务未就绪或瞬时错误，稍后重试
@@ -82,12 +88,25 @@ window.Shudu = window.Shudu || {};
   }
 
   function onAllSettled() {
-    var done = S.state.tasks.filter(function (t) { return t.status === "done"; }).length;
-    var failed = S.state.tasks.filter(function (t) { return t.status === "failed"; }).length;
+    // 多格式：按「每本书每个目标格式的最新一次尝试」统计，外加独立任务（USB / 监听 / OCR）
+    var latest = [];
+    S.state.uploads.forEach(function (u) {
+      if (u.removed) return;
+      var seen = {};
+      S.state.tasks.forEach(function (t) {
+        if (t.upload_id === u.id && t.format_out) { seen[t.format_out] = t; }
+      });
+      Object.keys(seen).forEach(function (f) { latest.push(seen[f]); });
+    });
+    S.state.tasks.forEach(function (t) {
+      if (!t.upload_id) latest.push(t);
+    });
+    var done = latest.filter(function (t) { return t.status === "done"; }).length;
+    var failed = latest.filter(function (t) { return t.status === "failed"; }).length;
     var msg;
-    if (done && failed) msg = "转换完成：成功 " + done + " 个，失败 " + failed + " 个";
-    else if (failed) msg = "转换结束：" + failed + " 个文件失败";
-    else msg = "全部转换完成，共 " + done + " 个文件";
+    if (done && failed) msg = "转换完成：成功 " + done + " 个，失败 " + failed + " 个（可只重试失败格式）";
+    else if (failed) msg = "转换结束：" + failed + " 个格式失败，可在行内重试";
+    else msg = "全部转换完成，共 " + done + " 个任务";
     S.toast(msg, failed ? "warn" : "ok");
     S.announce(msg);
     notifyDesktop(msg);

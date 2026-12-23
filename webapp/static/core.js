@@ -16,11 +16,15 @@ window.Shudu = window.Shudu || {};
   S.COMMON_OUTPUTS = ["epub", "pdf", "txt", "mobi"];
   S.state = {
     engine: null, outputFormats: [], inputExtensions: [], uploads: [], tasks: [],
-    to: null, timer: null, wasBusy: false, lastOutputDir: null, outputDir: null,
+    to: [], timer: null, wasBusy: false, lastOutputDir: null, outputDir: null,
     guideShown: false, uploading: false, frozen: false, settings: {},
     preset: "default", watch: null, watchTimer: null, watchOpen: false,
     watchBrowseRow: null, browseTarget: "output",
     ocrAvailable: false, ocrHintShown: false,
+    usb: null,          // 最近一次 GET/POST /api/usb 的响应
+    usbUnsupported: false,   // /api/usb 返回 404 时明确提示，不阻塞普通转换
+    usbSupported: null,      // null=未知，true/false 已探测
+    usbTimer: null, usbOpen: false,
   };
   S.el = function (tag, cls, text) {
     var e = document.createElement(tag);
@@ -43,6 +47,15 @@ window.Shudu = window.Shudu || {};
     return n + " B";
   };
   S.fmtLabel = function (fmt) { return S.FMT_LABEL[fmt] || String(fmt || "").toUpperCase(); };
+  S.BUSY_STATUSES = { queued: true, converting: true };
+  S.isBusyStatus = function (status) { return !!S.BUSY_STATUSES[status]; };
+  S.uniq = function (list) {
+    var seen = {}, out = [];
+    (list || []).forEach(function (x) {
+      if (!Object.prototype.hasOwnProperty.call(seen, x)) { seen[x] = true; out.push(x); }
+    });
+    return out;
+  };
   S.announce = function (msg) { var live = S.$("x-live"); if (live) live.textContent = msg; };
   S.toast = function (msg, kind) {
     var box = S.$("x-toasts");

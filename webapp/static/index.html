@@ -75,6 +75,15 @@
   <div class="x-watchlist" id="x-watchlist" hidden></div>
 </div>
 
+<div class="x-usbcard" id="x-usbcard" hidden>
+  <div class="x-usbhead">
+    <span class="x-usbtitle" id="x-usbtitle">USB 监听</span>
+    <span class="x-usbmeta" id="x-usbmeta"></span>
+    <button class="x-linkbtn" id="x-usbmanage" type="button">管理规则</button>
+  </div>
+  <div class="x-usblist" id="x-usblist" hidden></div>
+</div>
+
 <main class="x-layout">
   <aside class="x-sidebar">
     <section class="x-drop" id="x-drop" aria-label="文件导入区">
@@ -93,7 +102,7 @@
     <section class="x-sidecard" aria-label="转换设置">
       <h2 class="x-sidehead">转换设置</h2>
       <div class="x-fieldrow">
-        <span class="x-fieldlabel" id="x-fmtlabel">输出格式</span>
+        <span class="x-fieldlabel" id="x-fmtlabel">输出格式<span class="x-fieldhint">可多选，同一本书可同时输出多种格式</span></span>
         <div class="x-seg" id="x-seg" role="group" aria-labelledby="x-fmtlabel"></div>
       </div>
       <div class="x-fieldrow">
@@ -112,6 +121,7 @@
           <button class="x-linkbtn" id="x-browsebtn" type="button">更改</button>
         </div>
       </div>
+      <div class="x-plan" id="x-plan" aria-live="polite">正在读取可用格式…</div>
       <div class="x-runrow">
         <button class="x-primary x-go" id="x-go" type="button" disabled>开始转换</button>
       </div>
@@ -164,6 +174,20 @@
       <div id="x-watchrules"></div>
       <button class="x-btn x-btnsm" id="x-watchaddrule" type="button">添加监听文件夹</button>
       <p class="x-hint">文件夹里出现不是期望格式的文件（或程序无法转换的文件）时提示你；勾选「自动转换」会直接把可转换的不符文件转成期望格式（源文件保持不变）。规则随程序记住，重启后自动恢复。</p>
+    </div>
+    <div class="x-field x-usbsec" id="x-usbsec">
+      <span class="x-fieldlabel">USB 设备监听<span class="x-fieldhint">独立于文件夹监听 · 默认关闭</span></span>
+      <div class="x-usbnote" id="x-usbnote" hidden role="status"></div>
+      <div class="x-usbdevs" id="x-usbdevs"></div>
+      <div id="x-usbrules"></div>
+      <div class="x-usbactions">
+        <button class="x-btn x-btnsm" id="x-usbaddrule" type="button">添加 USB 规则</button>
+      </div>
+      <div class="x-usbeventswrap">
+        <div class="x-sublabel">最近事件</div>
+        <div class="x-usbevents" id="x-usbevents"></div>
+      </div>
+      <p class="x-hint">插入 U 盘或阅读器后，在规则里选择设备与设备内的相对目录、勾选目标格式并启用，才会自动转换。规则随程序记住，拔盘后保留；结果保存到电脑本地输出目录，不写回设备。</p>
     </div>
     <p class="x-hint">全部转换在本机完成，文件不会上传到任何服务器。</p>
     <button class="x-btn" id="x-mkshortcut" type="button" hidden>创建桌面快捷方式（方便下次找到程序）</button>
@@ -252,6 +276,7 @@
 <script src="render.js"></script>
 <script src="browse.js"></script>
 <script src="watch.js"></script>
+<script src="usb.js"></script>
 <script src="actions.js"></script>
 <script src="install.js"></script>
 <script src="theme.js"></script>

@@ -1,4 +1,6 @@
-/* 书渡 · actions：上传/转换/移除等动作、对话框与事件绑定 */
+/* 书渡 · actions：上传/转换（多格式）/移除/重试/取消等动作、对话框与事件绑定
+   多格式约定：开始转换按 S.planTasks() 逐书提交，未转换格式用 formats 数组；
+   「开始转换」只提交尚未尝试过的格式；失败/取消/重做由行内按钮按 task.id 单独重交。 */
 window.Shudu = window.Shudu || {};
 (function (S) {
   "use strict";
@@ -68,50 +70,85 @@ window.Shudu = window.Shudu || {};
       progressEl.textContent = "正在上传…";
       S.$("x-file").value = "";
       S.renderList();
+      // renderList 重建了 DOM：立即重挂 PDF 组的 OCR 按钮，避免等下一轮轮询
+      if (typeof renderOcrButtons === "function") renderOcrButtons();
     });
   }
 
+  // 开始转换：对每本书提交「已选但尚未尝试过」的目标格式数组。
+  // 单选时传 format（兼容旧后端），多选传 formats 数组。
   function startConvert() {
-    if (!S.state.to) { S.toast("请先选择输出格式", "warn"); return; }
+    var picked = S.selectedFormats();
+    if (!picked.length) { S.toast("请至少选择 1 种输出格式", "warn"); return; }
     if (!S.engineReady()) { S.toast("未检测到转换引擎，请先安装或指定 Calibre", "warn"); return; }
-    var waiting = S.state.uploads.filter(function (u) {
-      return !u.removed && !S.latestTaskOf(u.id);
-    }).map(function (u) { return u.id; });
-    if (!waiting.length) { S.toast("没有待转换的文件", "warn"); return; }
-    var body = { format: S.state.to, upload_ids: waiting, preset: S.state.preset || "default" };
+    var plan = S.planTasks();
+    if (!plan.total) {
+      S.toast("已选格式均已转换过；可换格式，或对单个结果点「重新转换」", "warn");
+      return;
+    }
+    var base = { preset: S.state.preset || "default" };
     var outDir = S.state.outputDir || S.state.lastOutputDir;
-    if (outDir) body.output_dir = outDir;
-    S.api("/api/convert", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }).then(function () {
-      S.announce("开始转换，共 " + waiting.length + " 个文件");
-      S.state.wasBusy = true;
-      // 大文件转换期间用户常切走标签页，提前请求通知权限（用户手势内）
-      if ("Notification" in window && Notification.permission === "default") {
-        try { Notification.requestPermission(); } catch (e) { /* 忽略 */ }
+    if (outDir) base.output_dir = outDir;
+    // 逐书并行提交（每本书一个请求，其 formats 为该书待转换格式）
+    var jobs = plan.perUpload.map(function (item) {
+      var body = JSON.parse(JSON.stringify(base));
+      body.upload_ids = [item.upload.id];
+      if (item.formats.length === 1) body.format = item.formats[0];
+      else body.formats = item.formats;
+      return S.api("/api/convert", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    });
+    Promise.allSettled ? Promise.allSettled(jobs) : Promise.all(jobs.map(function (p) {
+      return p.then(function (v) { return { status: "fulfilled", value: v }; },
+        function (e) { return { status: "rejected", reason: e }; });
+    })).then(function (results) {
+      var okCount = 0, errs = [];
+      results.forEach(function (r) {
+        if (r.status === "fulfilled") okCount += (r.value.tasks || []).length;
+        else if (r.reason) errs.push(r.reason);
+      });
+      if (okCount) {
+        S.announce("开始转换，已创建 " + okCount + " 个任务");
+        S.state.wasBusy = true;
+        if ("Notification" in window && Notification.permission === "default") {
+          try { Notification.requestPermission(); } catch (e) { /* 忽略 */ }
+        }
       }
+      errs.forEach(function (err) {
+        if (!err.network) S.toast(err.message, "warn");
+        if (err.body && err.body.engine && err.body.engine.installed === false) {
+          S.renderEngineBadge();
+          S.$("x-guidedlg").showModal();
+        }
+      });
       return S.refreshTasks();
     }).catch(function (err) {
       if (!err.network) S.toast(err.message, "warn");
-      if (err.body && err.body.engine && err.body.engine.installed === false) {
-        S.renderEngineBadge();
-        S.$("x-guidedlg").showModal();
-      }
       S.refreshTasks();
     });
   }
 
-  function retryTask(uploadId, format, overwrite) {
+  // 重试 / 重新转换：只重交该任务对应的「上传 + 目标格式」，其他格式不受影响。
+  // 从任务本身读取 preset / overwrite / output_dir 原参数保留（多格式方案约定）。
+  function retryTask(uploadId, format, overwrite, task) {
+    if (!uploadId) { S.toast("该任务没有可重试的上传来源", "warn"); return; }
     var body = { format: format, upload_ids: [uploadId] };
     if (overwrite) body.overwrite = true;
+    if (task) {
+      if (task.preset) body.preset = task.preset;
+      if (task.overwrite) body.overwrite = true;
+      if (task.output_dir) body.output_dir = task.output_dir;
+    }
     S.api("/api/convert", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }).then(function () {
-      S.toast(overwrite ? "已重新开始转换（将覆盖旧输出）" : "已重新加入队列", "ok");
+      S.toast(overwrite ? "已重新开始转换 " + S.fmtLabel(format) + "（将覆盖旧输出）"
+        : "已重新提交 " + S.fmtLabel(format), "ok");
       S.state.wasBusy = true;
       return S.refreshTasks();
     }).catch(function (err) { if (!err.network) S.toast(err.message, "warn"); });
@@ -143,7 +180,7 @@ window.Shudu = window.Shudu || {};
     });
   }
 
-  // 上传行内 OCR 按钮的显示与事件（render.js 渲染行后调用挂载点）
+  // 保留旧挂载点（renderOcrButtons 由 state.js 的刷新流程调用）
   function mountOcrButtons(root) {
     var scope = root || document;
     Array.prototype.forEach.call(scope.querySelectorAll("[data-ocr-upload]"), function (btn) {
@@ -168,6 +205,7 @@ window.Shudu = window.Shudu || {};
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ task_id: taskId }),
     }).then(function () {
+      S.toast("已请求取消该任务", "ok");
       return S.refreshTasks();
     }).catch(function (err) { if (!err.network) S.toast(err.message, "warn"); });
   }
@@ -222,11 +260,13 @@ window.Shudu = window.Shudu || {};
       S.$("x-mkshortcut").hidden = !S.state.frozen;
       return watchReady;
     }).then(function () {
+      if (typeof S.renderUsbPanel === "function") S.renderUsbPanel();
       S.$("x-setdlg").showModal();
     }).catch(function (err) { if (!err.network) S.toast(err.message, "warn"); });
   }
 
   function saveSettings() {
+    var usbSave = (typeof S.saveUsbFromSettings === "function") ? S.saveUsbFromSettings() : null;
     S.api("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -236,12 +276,17 @@ window.Shudu = window.Shudu || {};
         upload_limit_mb: parseInt(S.$("x-limit").value, 10),
       }),
     }).then(function () {
-      S.toast("设置已保存", "ok");
-      S.state.engine = null;  // 引擎路径可能变化，重新检测
       return S.saveWatchFromSettings().catch(function (err) {
         if (!err.network) S.toast(err.message, "warn");
       });
     }).then(function () {
+      return usbSave ? usbSave.catch(function (err) {
+        if (!err.network) S.toast(err.message, "warn");
+        return null;
+      }) : null;
+    }).then(function () {
+      S.toast("设置已保存", "ok");
+      S.state.engine = null;  // 引擎路径可能变化，重新检测
       S.$("x-setdlg").close();
     }).catch(function (err) {
       if (!err.network) S.toast(err.message, "warn");
@@ -278,42 +323,37 @@ window.Shudu = window.Shudu || {};
     return pad(d.getHours()) + ":" + pad(d.getMinutes());
   }
 
-  // 每次 renderList 后调用：为 PDF 行注入 OCR 按钮（只增不改，不碰改版会话的样式与结构）。
-  // 行顺序与 state.uploads（未移除）一致：renderList 按 visible 顺序 appendChild。
+  // 兼容入口：PDF 上传组头处挂一个「OCR 转 EPUB」按钮（多格式分组后，组头不再有单行操作区，
+  // 这里把按钮挂到组头的 x-gsum 里，按 upload 维度而不是行维度）
   function renderOcrButtons() {
     if (!S.state.ocrAvailable) return;
-    var rows = document.querySelectorAll("#x-list > .x-row");
-    var visible = S.state.uploads.filter(function (u) { return !u.removed; });
-    Array.prototype.forEach.call(rows, function (row, index) {
-      var upload = visible[index];
-      if (!upload || upload.format !== "pdf") return;
-      var task = S.latestTaskOf(upload.id);
-      var busy = task && (task.status === "queued" || task.status === "converting");
-      var existing = row.querySelector("[data-ocr-upload]");
-      if (busy) {
-        if (existing) existing.remove();
-        return;
-      }
-      if (existing) {
-        existing.hidden = false;
-        return;
-      }
-      var acts = row.querySelector(".x-acts");
+    var groups = document.querySelectorAll("#x-list > .x-group");
+    Array.prototype.forEach.call(groups, function (group) {
+      var uploadId = group.getAttribute("data-upload-id");
+      if (!uploadId) return;
+      var upload = S.state.uploads.find(function (u) { return u.id === uploadId; });
+      if (!upload || upload.format !== "pdf" || upload.removed) return;
+      var existing = group.querySelector("[data-ocr-upload]");
+      var busy = S.state.tasks.some(function (t) {
+        return t.upload_id === uploadId && S.isBusyStatus(t.status);
+      });
+      if (busy) { if (existing) existing.remove(); return; }
+      if (existing) { existing.hidden = false; return; }
+      var acts = group.querySelector(".x-grouphead .x-acts");
       if (!acts) return;
       var btn = S.el("button", "x-mini", "OCR 转 EPUB");
       btn.type = "button";
       btn.setAttribute("data-ocr-upload", upload.id);
       btn.title = "识别扫描页文字并生成 EPUB（逐页进行，耗时较长）";
       btn.addEventListener("click", function () {
-        var current = S.state.uploads.find(function (u) { return u.id === upload.id; });
+        var current = S.state.uploads.find(function (u) { return u.id === uploadId; });
         if (!current) return;
         if (!S.state.ocrAvailable) {
           S.toast("OCR 组件不可用：需要源码版并安装 PaddleOCR", "warn");
           return;
         }
-        S.submitOcr(current);
+        submitOcr(current);
       });
-      // 移除按钮（图标钮）保持在最右：插到它前面
       var rm = acts.querySelector(".x-icobtn");
       if (rm) acts.insertBefore(btn, rm); else acts.appendChild(btn);
     });
